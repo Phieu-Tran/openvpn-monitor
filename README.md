@@ -68,23 +68,23 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 On any machine with Docker (Git Bash on Windows works):
 
 ```sh
-scripts/release.sh 0.1.10
+scripts/release.sh 0.1.11
 ```
 
 Result in `dist/`:
 
 ```text
-ovpn-agent-0.1.10.image.tar.gz    image vihat/ovpn-agent:0.1.10 (~3 MB)
+ovpn-agent-0.1.11.image.tar.gz    image vihat/ovpn-agent:0.1.11 (~3 MB)
 ovpn-agent/                      docker-compose.yml + .env + data/ -> OpenVPN host
-ovpn-dash-0.1.10.image.tar.gz     image vihat/ovpn-dash:0.1.10 (~10 MB)
+ovpn-dash-0.1.11.image.tar.gz     image vihat/ovpn-dash:0.1.11 (~10 MB)
 ovpn-dash/                       docker-compose.yml + .env + data/ -> monitor host
 SHA256SUMS
 ```
 
 Builds are reproducible (same source + version = same binaries). Node is only needed inside Docker.
 
-With GitHub instead: push the repo, then `git tag v0.1.10 && git push --tags`. The workflow
-publishes `ghcr.io/<owner>/ovpn-agent:0.1.10` and `ghcr.io/<owner>/ovpn-dash:0.1.10`; on the hosts,
+With GitHub instead: push the repo, then `git tag v0.1.11 && git push --tags`. The workflow
+publishes `ghcr.io/<owner>/ovpn-agent:0.1.11` and `ghcr.io/<owner>/ovpn-dash:0.1.11`; on the hosts,
 set that name on the `image:` line and use `docker compose pull` instead of `docker load`.
 
 ## Lab
@@ -153,7 +153,7 @@ variable per OpenVPN profile. `scripts/release.sh` puts both files into `dist/`.
 ### 1. Monitor host (dash), first
 
 ```sh
-docker load -i /tmp/ovpn-dash-0.1.10.image.tar.gz && rm /tmp/ovpn-dash-0.1.10.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.11.image.tar.gz && rm /tmp/ovpn-dash-0.1.11.image.tar.gz
 ss -ltn | grep ':9178 '                 # nothing: port is free
 cd /opt/ovpn-dash
 grep OVPN_AGENT .env                    # http://<vpn-host>:9177, or name=url,name=url (see "Several OpenVPN hosts")
@@ -185,7 +185,7 @@ and basic auth. The page loads and shows "agent unreachable".
 ### 2. OpenVPN host (agent + iptables)
 
 ```sh
-docker load -i /tmp/ovpn-agent-0.1.10.image.tar.gz && rm /tmp/ovpn-agent-0.1.10.image.tar.gz
+docker load -i /tmp/ovpn-agent-0.1.11.image.tar.gz && rm /tmp/ovpn-agent-0.1.11.image.tar.gz
 ls -ldn <profile-dir>/data/run          # drwx------ 0 0: hence user "0:0" (no capabilities)
 cd /opt/ovpn-agent
 cat .env                                # OVPN_LISTEN=<vpn-host>:9177, one OVPN_RUN_* per profile
@@ -320,6 +320,29 @@ session or "Not authenticated" entry whose real IP:port logged in. What stays in
 authenticated" never logged in: scans, wrong or revoked certificates. Without it, entries
 from before 0.1.9 may include users caught mid-handshake, and the page says so.
 
+### What a "Not authenticated" attempt was
+
+From 0.1.11 the agent also reads, in OpenVPN's log cache (`log all`, which it fetches anyway;
+nothing to mount or configure), the lines about connections that never authenticate, and the
+dash shows what each one was:
+
+| Kind | OpenVPN's log says | Means |
+| --- | --- | --- |
+| Certificate rejected | `VERIFY ERROR` (with the certificate's CN and why) | expired, revoked, ...: a user or device to fix |
+| Valid certificate, TLS stuck | `VERIFY OK`, then `TLS key negotiation failed` | a user with a bad network |
+| No tls-crypt key | `tls-crypt unwrapping failed` | a scan, or an old `.ovpn` file |
+| Scan (not OpenVPN) | `Bad encapsulated packet length`, `unknown opcode` | HTTP, TLS, ... sent to the port |
+| Timed out | `TLS key negotiation failed`, nothing before | a silent scan or a stuck client: the log does not tell which |
+| Closed | `Connection reset` before any TLS | a port check |
+| Unknown | no line about it | agent older than 0.1.11, or the line left the cache |
+
+Attempts too short for a poll to see (most scans) are added from the log too. Needs verb 3, like
+devices. Nothing is guessed: the kind is the strongest line seen for that IP:port.
+
+The Online page also lists "Unstable connections": users with 5 or more sessions started in
+the last hour in one profile (a phone going to sleep, a weak mobile network), with the mean
+session length.
+
 ### History: size, retention, backup
 
 - Samples older than 48 hours are merged to one per 10 minutes (peaks survive).
@@ -366,8 +389,8 @@ ls -ldn data/run && ls -ln data/run/           # drwx------ 0 0; mgmt-{udp,tcp}.
 # connect test1 to UDP and test2 to TCP from a laptop/phone
 
 # 3. On <VM>: the release folders from dist/ (both on the VM)
-docker load -i /tmp/ovpn-agent-0.1.10.image.tar.gz
-docker load -i /tmp/ovpn-dash-0.1.10.image.tar.gz
+docker load -i /tmp/ovpn-agent-0.1.11.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.11.image.tar.gz
 cd /opt/ovpn-agent
 vi docker-compose.yml   # keep one volume line: ${OVPN_RUN_TEST}:/srv/ovpn/test:ro
 printf 'OVPN_LISTEN=<VM>:9177\nOVPN_RUN_TEST=/srv/openvpn-test/data/run\n' > .env
@@ -386,7 +409,7 @@ Checks on `<VM>`:
 - `cat /srv/openvpn-test/data/state/status-udp.log`: same CN, real address, connected since.
 - Restart one OpenVPN container: the agent shows it down at most one cycle, then up again.
 - Raw capture for the parser tests (save under `internal/mgmt/testdata/`, CNs and IPs masked):
-  `docker run --rm --network none --user 0:0 -v /srv/openvpn-test/data/run:/s:ro vihat/ovpn-agent:0.1.10 -dump /s/mgmt-udp.sock`
+  `docker run --rm --network none --user 0:0 -v /srv/openvpn-test/data/run:/s:ro vihat/ovpn-agent:0.1.11 -dump /s/mgmt-udp.sock`
 
 Cleanup: `docker compose down` in `/opt/ovpn-agent`, `/opt/ovpn-dash` and `/srv/openvpn-test`.
 
@@ -421,7 +444,14 @@ ovpn-dash (behind Nginx, no token):
 
 - `GET /healthz`: `ok` (Docker healthcheck).
 - `GET /api/status`: versions, per agent (`agents`) ok / last success / poll errors, history counts, write errors.
-- `GET /metrics`: Prometheus text, dash health (see Verify).
+- `GET /metrics`: Prometheus text, one place to scrape for every server. Dash health (see Verify),
+  and per server (label `server`): `ovpn_dash_instance_up`, `ovpn_dash_instance_clients`
+  (authenticated) and `ovpn_dash_instance_unauthenticated` (UNDEF right now), labels instance and
+  profile; counters since the dash started: `ovpn_dash_unauthenticated_total` (the "Not
+  authenticated" attempts, per profile and `kind`), `ovpn_dash_logins_total` (connect history, per profile),
+  `ovpn_dash_access_connections_total` (access log); `ovpn_dash_access_log_up`,
+  `ovpn_dash_connect_history_up` and `ovpn_dash_failures_up` (1 = the agent records it). Use
+  `rate()` / `increase()` on the counters. No IPs or user names in labels.
 - `GET /api/sessions`: the agent's last answer (refreshed every 5s).
 - `GET /api/history` (also users/sessions/traffic per country and per device), `GET /api/users`: one page of the sessions (or per-CN sums) overlapping
   `from`..`to` (RFC 3339, default last 7 days), plus totals. Filters: `q` (CN, real or VPN IP),
@@ -435,7 +465,12 @@ ovpn-dash (behind Nginx, no token):
 - (agent) `GET /api/v1/logins?since=<unix seconds>` (bearer): the successful logins of the
   connect history from then on.
 - `GET /api/probes` (and `/api/probes.csv`): connections that never finished their TLS handshake
-  (OpenVPN shows them as UNDEF: scans, no valid certificate), per attempt and per country.
+  (OpenVPN shows them as UNDEF: scans, no valid certificate), per attempt, per country and per
+  `kind`; filter `kind=` (`cert`, `stalled`, `tls-crypt`, `not-openvpn`, `timeout`, `reset`, `unknown`).
+- `GET /api/unstable?minutes=60&min=5&server=`: users with at least `min` sessions started in the
+  last `minutes` in one profile.
+- (agent) `GET /api/v1/failures?since=<unix seconds>` (bearer): the connections that never
+  authenticated, as OpenVPN's log tells it, reported from then on.
 - `GET /api/access` (and `/api/access.csv`): the access log, per user, destination and
   minute; filters `q` (user, VPN IP, `ip`, `:port`, `ip:port`), `cn`, `server`, `proto`,
   `port` (only this port), `xport` (all but this port), `dests=1` (also per destination).

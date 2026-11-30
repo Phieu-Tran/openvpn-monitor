@@ -89,6 +89,58 @@ type inst struct {
 	nextCID uint64
 	nextIP  int
 	ln      net.Listener
+	logs    []string // OpenVPN's log lines about connections that never authenticate, oldest first
+}
+
+// failed logs, as OpenVPN 2.6 (verb 3) does, a connection from addr that never authenticates:
+// a scan, packets without the tls-crypt key, a port check, an expired certificate, or a
+// client stuck in the TLS handshake (seen since since). Caller holds in.mu.
+func (in *inst) failed(addr string, since time.Time) {
+	t := time.Now().Unix()
+	l := func(msg string) { in.logs = append(in.logs, fmt.Sprintf("%d,I,%s", t, msg)) }
+	tcp := func() {
+		if in.proto == "tcp" {
+			l("TCP connection established with [AF_INET]" + addr)
+		}
+	}
+	end := func(why string) { l(addr + " SIGUSR1[soft," + why + "] received, client-instance restarting") }
+	switch k := rand.IntN(10); {
+	case !since.IsZero(): // listed as UNDEF by status 3 until now
+		if k < 3 {
+			l(addr + " VERIFY OK: depth=1, CN=VPN-CA lab")
+		}
+		l(fmt.Sprintf("%s TLS Error: TLS key negotiation failed to occur within %d seconds (check your network connectivity)", addr, int(time.Since(since).Seconds())))
+		l(addr + " TLS Error: TLS handshake failed")
+		end("tls-error")
+	case k < 4 && in.proto == "tcp":
+		tcp()
+		l(addr + " WARNING: Bad encapsulated packet length from peer (18245), which must be > 0 and <= 1627 -- please ensure that --tun-mtu or --link-mtu is equal on both peers -- this condition could also indicate a possible active attack on the TCP link -- [Attempting restart...]")
+		l(addr + " Connection reset, restarting [0]")
+		end("connection-reset")
+	case k < 4:
+		l("tls-crypt unwrap error: packet authentication failed")
+		l("TLS Error: tls-crypt unwrapping failed from [AF_INET]" + addr)
+	case k < 8 && in.proto == "tcp":
+		tcp()
+		l(addr + " Connection reset, restarting [0]")
+		end("connection-reset")
+	case k < 8:
+		l("TLS Error: unknown opcode received from [AF_INET]" + addr + " op=1")
+	default:
+		tcp()
+		l(addr + " VERIFY OK: depth=1, CN=VPN-CA lab")
+		l(addr + " VERIFY ERROR: depth=0, error=certificate has expired: CN=" + pools[in.profile][rand.IntN(len(pools[in.profile]))] + ", serial=7")
+		l(addr + " TLS Error: TLS handshake failed")
+		end("tls-error")
+	}
+	if n := len(in.logs); n > 200 {
+		in.logs = in.logs[n-200:]
+	}
+}
+
+func scanner() string {
+	o := func() int { return 1 + rand.IntN(254) }
+	return fmt.Sprintf("%d.%d.%d.%d:%d", []int{45, 89, 167, 185, 193}[rand.IntN(5)], o(), o(), o(), 1024+rand.IntN(60000))
 }
 
 func (in *inst) name() string { return "openvpn-" + in.proto + "-" + in.profile + "-v2" }
@@ -300,13 +352,30 @@ func (in *inst) churn() {
 		in.clients = append(in.clients[:i], in.clients[i+1:]...)
 	}
 	// A scan from the internet: OpenVPN lists it as UNDEF, without a VPN IP, until it gives up.
-	in.clients = slices.DeleteFunc(in.clients, func(c *client) bool { return c.cn == "UNDEF" && time.Since(c.since) > 15*time.Second })
+	in.clients = slices.DeleteFunc(in.clients, func(c *client) bool {
+		if c.cn == "UNDEF" && time.Since(c.since) > 15*time.Second {
+			in.failed(c.real, c.since)
+			return true
+		}
+		return false
+	})
 	if rand.IntN(100) < 2 {
 		in.nextCID++
-		o := func() int { return 1 + rand.IntN(254) }
-		ip := fmt.Sprintf("%d.%d.%d.%d", []int{45, 89, 167, 185, 193}[rand.IntN(5)], o(), o(), o())
-		in.clients = append(in.clients, &client{cn: "UNDEF", real: fmt.Sprintf("%s:%d", ip, 1024+rand.IntN(60000)), since: time.Now(),
+		in.clients = append(in.clients, &client{cn: "UNDEF", real: scanner(), since: time.Now(),
 			cid: in.nextCID, peer: int(in.nextCID - 1), cipher: "AES-256-GCM"})
+	}
+	if rand.IntN(100) < 4 { // gone before a poll could see it: only the log tells
+		in.failed(scanner(), time.Time{})
+	}
+	// A phone on a weak mobile network: its session drops every half minute or so.
+	flaky := slices.IndexFunc(in.clients, func(c *client) bool { return c.cn == "sale.flaky" })
+	if in.profile == "sale" && in.proto == "udp" && (flaky < 0 || rand.IntN(100) < 10) {
+		if flaky >= 0 {
+			in.clients = slices.Delete(in.clients, flaky, flaky+1)
+		}
+		in.mu.Unlock()
+		in.addCN("sale.flaky", time.Now())
+		in.mu.Lock()
 	}
 	n := len(in.clients)
 	in.mu.Unlock()
@@ -349,18 +418,20 @@ func (in *inst) status() string {
 	return b.String()
 }
 
-// log renders "log all": the peer info lines OpenVPN (verb 3) logs at each handshake.
+// log renders "log all": the peer info lines OpenVPN (verb 3) logs at each handshake, and
+// its lines about connections that never authenticated.
 func (in *inst) log() string {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	var b strings.Builder
+	lines := slices.Clone(in.logs)
 	for _, c := range in.clients {
 		for _, kv := range c.dev {
-			fmt.Fprintf(&b, "%d,I,%s peer info: %s\r\n", c.since.Unix(), c.real, kv)
+			lines = append(lines, fmt.Sprintf("%d,I,%s peer info: %s", c.since.Unix(), c.real, kv))
 		}
 	}
-	b.WriteString("END\r\n")
-	return b.String()
+	// oldest first, like OpenVPN's cache (same width: the unix times compare as text)
+	slices.SortStableFunc(lines, func(a, b string) int { return strings.Compare(a[:10], b[:10]) })
+	return strings.Join(append(lines, "END"), "\r\n") + "\r\n"
 }
 
 // publicIP returns a plausible client address: mostly Vietnamese ISPs (VNPT,

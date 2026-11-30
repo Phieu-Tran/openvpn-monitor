@@ -43,7 +43,9 @@ func query(ctx context.Context, path string) (*Status, []byte, error) {
 	st, err := ReadStatus(in)
 	if err == nil {
 		if _, werr := io.WriteString(conn, "log all\n"); werr == nil {
-			if devs, perr := ReadPeerInfo(in); perr == nil {
+			if lines, lerr := ReadLog(in); lerr == nil {
+				st.Log = lines
+				devs := PeerInfo(lines)
 				for i := range st.Clients {
 					c := &st.Clients[i]
 					c.Device = devs[AddrKey(c.RealIP, c.RealPort)]

@@ -37,6 +37,8 @@ type instance struct {
 	path   string
 	prev   map[sessKey]sample
 	errors uint64 // failed polls since start
+	fails  failTracker
+	failed []failure // attempts over, found by the last poll
 }
 
 type sessKey struct {
@@ -58,6 +60,7 @@ type poller struct {
 	insts   map[string]*instance // keyed by socket path; only the poll loop touches it
 	polls   uint64
 	snap    atomic.Pointer[snapshot]
+	fails   failLog
 }
 
 func newPoller(root string, timeout time.Duration) *poller {
@@ -85,9 +88,16 @@ func (p *poller) poll() {
 	wg.Wait()
 
 	list := make([]*instance, 0, len(p.insts))
+	var failed []failure
 	for _, in := range p.insts {
 		list = append(list, in)
+		for _, f := range in.failed {
+			f.T = start.Unix()
+			failed = append(failed, f)
+		}
+		in.failed = nil
 	}
+	p.fails.add(failed, start)
 	slices.SortFunc(list, func(a, b *instance) int {
 		return cmp.Or(cmp.Compare(a.Profile, b.Profile), -cmp.Compare(a.Proto, b.Proto)) // udp before tcp
 	})
@@ -117,6 +127,11 @@ func (p *poller) pollOne(in *instance) {
 		log.Printf("%s up (%d sessions)", in.Name, len(st.Clients))
 	}
 	in.Up, in.LastError, in.LastOK, in.Version = true, "", now.UTC(), st.Version
+	for _, e := range in.fails.process(st.Log, now) {
+		ip, port := mgmt.SplitAddr(e.addr)
+		in.failed = append(in.failed, failure{Start: e.start, End: e.seen, Instance: in.Name, Profile: in.Profile, Proto: in.Proto,
+			IP: ip, Port: port, Kind: e.kind, CN: e.cn, Reason: e.reason})
+	}
 	prev := in.prev
 	in.prev = make(map[sessKey]sample, len(st.Clients))
 	in.Sessions = make([]session, 0, len(st.Clients))

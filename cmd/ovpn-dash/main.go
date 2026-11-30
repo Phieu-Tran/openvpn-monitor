@@ -11,9 +11,11 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -203,6 +205,14 @@ type server struct {
 	logins       string          // connect history on the agent: "" unknown, "off", "on", or what is wrong
 	flows        string          // access log on the agent: "" unknown, "off", "on", or what is wrong
 	flowsDropped uint64
+
+	failSince int64  // last failure report applied
+	failures  string // failure reports from the agent: "" unknown, "off", "on", or what is wrong
+
+	// for /metrics, since the dash started
+	unauthN map[[2]string]uint64 // per profile and kind: connections that never authenticated
+	loginsN map[string]uint64    // per profile: logins in the connect history
+	accessN uint64               // access log: new connections
 }
 
 // parseAgents reads OVPN_AGENT: "http://a:9177" or "hn=http://a:9177,hcm=http://b:9177".
@@ -272,11 +282,14 @@ func (p *poller) poll() {
 	flowErrs := make([]error, len(p.servers))
 	logins := make([]loginsResp, len(p.servers))
 	loginErrs := make([]error, len(p.servers))
+	fails := make([]failuresResp, len(p.servers))
+	failErrs := make([]error, len(p.servers))
 	since := make([]int64, len(p.servers))
 	loginSince := make([]int64, len(p.servers))
+	failSince := make([]int64, len(p.servers))
 	p.mu.Lock()
 	for i, sv := range p.servers {
-		since[i], loginSince[i] = sv.flowsSince, sv.loginsSince
+		since[i], loginSince[i], failSince[i] = sv.flowsSince, sv.loginsSince, sv.failSince
 	}
 	p.mu.Unlock()
 	var wg sync.WaitGroup
@@ -285,6 +298,7 @@ func (p *poller) poll() {
 			if resps[i], errs[i] = p.fetch(sv); errs[i] == nil {
 				flows[i], flowErrs[i] = p.fetchFlows(sv, since[i])
 				logins[i], loginErrs[i] = p.fetchLogins(sv, loginSince[i])
+				fails[i], failErrs[i] = p.fetchFailures(sv, failSince[i])
 			}
 		})
 	}
@@ -365,9 +379,19 @@ func (p *poller) poll() {
 			if err := p.store.applyLogins(sv.name, logins[i].Logins); err != nil {
 				p.store.failed(fmt.Errorf("connect history: %w", err))
 			} else {
+				p.mu.Lock()
+				if sv.loginsN == nil {
+					sv.loginsN = map[string]uint64{}
+				}
 				for _, l := range logins[i].Logins {
 					last = max(last, l.T)
+					// The agent sends from since on, so the last second comes again. The first
+					// answer (since 0) is up to 40 days of history: not counted.
+					if loginSince[i] > 0 && l.T > loginSince[i] {
+						sv.loginsN[l.Profile]++
+					}
 				}
+				p.mu.Unlock()
 			}
 		}
 		p.mu.Lock()
@@ -375,6 +399,41 @@ func (p *poller) poll() {
 			log.Printf("agent %s: connect history %s", sv.name, state)
 		}
 		sv.logins, sv.loginsSince = state, last
+		p.mu.Unlock()
+	}
+	// Connections that never authenticated, as OpenVPN's log tells it (agent 0.1.11).
+	for i, sv := range p.servers {
+		if errs[i] != nil {
+			continue
+		}
+		state, last := "on", failSince[i]
+		switch {
+		case failErrs[i] != nil:
+			state = failErrs[i].Error()
+		case !fails[i].Enabled:
+			state = "off"
+		}
+		if failErrs[i] == nil {
+			if err := p.store.applyFailures(sv.name, fails[i].Failures, p.geo.country); err != nil {
+				p.store.failed(fmt.Errorf("failures: %w", err))
+			} else {
+				p.mu.Lock()
+				if sv.unauthN == nil {
+					sv.unauthN = map[[2]string]uint64{}
+				}
+				for _, f := range fails[i].Failures {
+					last = max(last, f.T)
+					// The agent sends from since on: the last report comes again. The first answer
+					// (since 0) is up to a day the dash may have before a restart: not counted.
+					if failSince[i] > 0 && f.T > failSince[i] {
+						sv.unauthN[[2]string{f.Profile, f.Kind}]++
+					}
+				}
+				p.mu.Unlock()
+			}
+		}
+		p.mu.Lock()
+		sv.failures, sv.failSince = state, last
 		p.mu.Unlock()
 	}
 	// The access log, after the sessions: a connection's user is the session that had its VPN IP.
@@ -397,9 +456,16 @@ func (p *poller) poll() {
 			if err := p.store.addFlows(sv.name, flows[i].Flows, flows[i].Skip, now); err != nil {
 				p.store.failed(fmt.Errorf("access log: %w", err))
 			} else {
+				n := uint64(0)
 				for _, f := range flows[i].Flows {
 					last = max(last, f.T)
+					if !noiseFlow(f.Dst) && !slices.Contains(flows[i].Skip, f.Dst) {
+						n += uint64(f.N)
+					}
 				}
+				p.mu.Lock()
+				sv.accessN += n // closed minutes, each sent once
+				p.mu.Unlock()
 			}
 		}
 		p.mu.Lock()
@@ -418,29 +484,6 @@ type loginsResp struct {
 	Logins  []agentLogin `json:"logins"`
 }
 
-// fetchLogins gets the logins from since on; an older agent has none (off).
-func (p *poller) fetchLogins(sv *server, since int64) (loginsResp, error) {
-	var r loginsResp
-	req, _ := http.NewRequest("GET", fmt.Sprintf("%s/api/v1/logins?since=%d", sv.base, since), nil)
-	req.Header.Set("Authorization", "Bearer "+p.token)
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return r, fmt.Errorf("connect history: %v", err)
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return r, nil
-	default:
-		return r, errors.New("connect history: agent returned " + resp.Status)
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&r); err != nil {
-		return r, fmt.Errorf("connect history: decoding: %v", err)
-	}
-	return r, nil
-}
-
 // flowsResp is ovpn-agent /api/v1/flows.
 type flowsResp struct {
 	Enabled bool        `json:"enabled"`
@@ -450,27 +493,45 @@ type flowsResp struct {
 	Flows   []agentFlow `json:"flows"`
 }
 
-// fetchFlows gets the access-log minutes after since; an agent older than 0.1.7 has none (off).
-func (p *poller) fetchFlows(sv *server, since int64) (flowsResp, error) {
-	var r flowsResp
-	req, _ := http.NewRequest("GET", fmt.Sprintf("%s/api/v1/flows?since=%d", sv.base, since), nil)
+// failuresResp is ovpn-agent /api/v1/failures (agent 0.1.11).
+type failuresResp struct {
+	Enabled  bool           `json:"enabled"`
+	Failures []agentFailure `json:"failures"`
+}
+
+func (p *poller) fetchLogins(sv *server, since int64) (r loginsResp, err error) {
+	return r, p.getSince(sv, "logins", "connect history", since, &r)
+}
+
+func (p *poller) fetchFlows(sv *server, since int64) (r flowsResp, err error) {
+	return r, p.getSince(sv, "flows", "access log", since, &r)
+}
+
+func (p *poller) fetchFailures(sv *server, since int64) (r failuresResp, err error) {
+	return r, p.getSince(sv, "failures", "failures", since, &r)
+}
+
+// getSince decodes the agent's /api/v1/<path>?since= into v. An agent too old to have it
+// answers 404: v stays empty (Enabled false, i.e. off).
+func (p *poller) getSince(sv *server, path, what string, since int64, v any) error {
+	req, _ := http.NewRequest("GET", fmt.Sprintf("%s/api/v1/%s?since=%d", sv.base, path, since), nil)
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return r, fmt.Errorf("access log: %v", err)
+		return fmt.Errorf("%s: %v", what, err)
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return r, nil
+		return nil
 	default:
-		return r, errors.New("access log: agent returned " + resp.Status)
+		return fmt.Errorf("%s: agent returned %s", what, resp.Status)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&r); err != nil {
-		return r, fmt.Errorf("access log: decoding: %v", err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(v); err != nil {
+		return fmt.Errorf("%s: decoding: %v", what, err)
 	}
-	return r, nil
+	return nil
 }
 
 type agentStatus struct {
@@ -482,9 +543,16 @@ type agentStatus struct {
 	Version   string    `json:"version,omitempty"`
 	Polls     uint64    `json:"polls"`
 	PollFails uint64    `json:"poll_fails"`
-	Flows     string    `json:"flows,omitempty"`  // access log: off, on, or what is wrong
-	Logins    string    `json:"logins,omitempty"` // connect history: off, on, or what is wrong
+	Flows     string    `json:"flows,omitempty"`    // access log: off, on, or what is wrong
+	Logins    string    `json:"logins,omitempty"`   // connect history: off, on, or what is wrong
+	Failures  string    `json:"failures,omitempty"` // failure reports (OpenVPN's log): off, on, or what is wrong
 	FlowsLost uint64    `json:"flows_dropped,omitempty"`
+
+	// metrics only
+	Instances []agentInstance      `json:"-"` // last answer, when OK
+	UnauthN   map[[2]string]uint64 `json:"-"`
+	LoginsN   map[string]uint64    `json:"-"`
+	AccessN   uint64               `json:"-"`
 }
 
 func (p *poller) status() []agentStatus {
@@ -492,8 +560,13 @@ func (p *poller) status() []agentStatus {
 	defer p.mu.Unlock()
 	out := []agentStatus{}
 	for _, sv := range p.servers {
-		out = append(out, agentStatus{Name: sv.name, URL: sv.base, OK: sv.ok, Error: sv.lastErr, LastOK: sv.lastOK,
-			Version: sv.version, Polls: sv.polls, PollFails: sv.fails, Flows: sv.flows, FlowsLost: sv.flowsDropped, Logins: sv.logins})
+		a := agentStatus{Name: sv.name, URL: sv.base, OK: sv.ok, Error: sv.lastErr, LastOK: sv.lastOK,
+			Version: sv.version, Polls: sv.polls, PollFails: sv.fails, Flows: sv.flows, FlowsLost: sv.flowsDropped, Logins: sv.logins, Failures: sv.failures,
+			UnauthN: maps.Clone(sv.unauthN), LoginsN: maps.Clone(sv.loginsN), AccessN: sv.accessN}
+		if sv.ok {
+			a.Instances = sv.last // replaced, never changed in place
+		}
+		out = append(out, a)
 	}
 	return out
 }
@@ -566,6 +639,73 @@ func metrics(agents []agentStatus, s storeStatus) string {
 		}
 		return a.LastOK.Unix()
 	})
+	// a feature on the agent: 1 working, 0 off or failing; nothing before the first answer
+	feature := func(state string) any {
+		switch state {
+		case "":
+			return nil
+		case "on":
+			return 1
+		}
+		return 0
+	}
+	per("ovpn_dash_access_log_up", "gauge", "Whether the agent records the access log (1) or not: off or failing (0).",
+		func(a agentStatus) any { return feature(a.Flows) })
+	per("ovpn_dash_connect_history_up", "gauge", "Whether the agent reads the connect history (1) or not: off or failing (0).",
+		func(a agentStatus) any { return feature(a.Logins) })
+	per("ovpn_dash_failures_up", "gauge", "Whether the agent reports connections that never authenticated, from OpenVPN's log (1) or not (0).",
+		func(a agentStatus) any { return feature(a.Failures) })
+	per("ovpn_dash_access_connections_total", "counter", "New connections in the access log since the dash started.",
+		func(a agentStatus) any { return a.AccessN })
+
+	// per OpenVPN instance, from the last answer of agents that are up
+	inst := func(name, help string, v func(agentInstance) any) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
+		for _, a := range agents {
+			for _, in := range a.Instances {
+				fmt.Fprintf(&b, "%s{server=%q,instance=%q,profile=%q} %v\n", name, a.Name, in.Name, in.Profile, v(in))
+			}
+		}
+	}
+	count := func(in agentInstance, undef bool) (n int) {
+		for _, s := range in.Sessions {
+			if (s.CN == unauthenticated) == undef {
+				n++
+			}
+		}
+		return n
+	}
+	inst("ovpn_dash_instance_up", "Whether the agent reaches the OpenVPN instance's management socket.", func(in agentInstance) any {
+		if in.Up {
+			return 1
+		}
+		return 0
+	})
+	inst("ovpn_dash_instance_clients", "Authenticated clients online.", func(in agentInstance) any { return count(in, false) })
+	inst("ovpn_dash_instance_unauthenticated", "Connections whose TLS handshake is not done (UNDEF) right now.",
+		func(in agentInstance) any { return count(in, true) })
+
+	// per server and profile, since the dash started
+	perProfile := func(name, help string, v func(agentStatus) map[string]uint64) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s counter\n", name, help, name)
+		for _, a := range agents {
+			m := v(a)
+			for _, prof := range slices.Sorted(maps.Keys(m)) {
+				fmt.Fprintf(&b, "%s{server=%q,profile=%q} %d\n", name, a.Name, prof, m[prof])
+			}
+		}
+	}
+	name := "ovpn_dash_unauthenticated_total"
+	fmt.Fprintf(&b, "# HELP %s Connections that never authenticated (\"Not authenticated\"), by what OpenVPN's log says, since the dash started.\n# TYPE %s counter\n", name, name)
+	for _, a := range agents {
+		keys := slices.SortedFunc(maps.Keys(a.UnauthN), func(x, y [2]string) int { return strings.Compare(x[0]+"\x00"+x[1], y[0]+"\x00"+y[1]) })
+		for _, k := range keys {
+			fmt.Fprintf(&b, "%s{server=%q,profile=%q,kind=%q} %d\n", name, a.Name, k[0], k[1], a.UnauthN[k])
+		}
+	}
+	perProfile("ovpn_dash_logins_total", "Logins in the connect history since the dash started.",
+		func(a agentStatus) map[string]uint64 { return a.LoginsN })
+
 	g("ovpn_dash_history_sessions", "gauge", "Closed sessions kept in history.", s.Sessions)
 	g("ovpn_dash_open_sessions", "gauge", "Sessions in progress.", s.Open)
 	g("ovpn_dash_samples", "gauge", "Per-minute chart samples kept.", s.Samples)

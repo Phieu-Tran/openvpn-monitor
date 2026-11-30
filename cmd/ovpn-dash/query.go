@@ -20,7 +20,7 @@ const vnOffset = 7 * 3600
 type filter struct {
 	from, to                       time.Time
 	q, profile, proto, country, cn string
-	server                         string
+	server, kind                   string // kind: probes only ("unknown" = none)
 	port, xport                    int    // access log: only this port / all but this port; 0 = any
 	plat                           string // IV_PLAT, or "unknown" for sessions without a device
 	alerts                         bool
@@ -587,15 +587,21 @@ type probe struct {
 	RealPort int       `json:"real_port"`
 	Country  string    `json:"country,omitempty"`
 	Start    time.Time `json:"start"`
-	End      time.Time `json:"end"` // last poll that saw it
+	End      time.Time `json:"end"`              // last poll that saw it, or the last log line
+	Kind     string    `json:"kind,omitempty"`   // what OpenVPN's log says (failureKinds); "" = not known
+	CN       string    `json:"cn,omitempty"`     // the certificate's
+	Reason   string    `json:"reason,omitempty"` // OpenVPN's words
 }
 
 // probeWhere: attempts overlapping the range; q matches the real IP.
 func (f filter) probeWhere() (string, []any) {
 	w := []string{fmt.Sprintf("started <= %d AND ended >= %d", f.to.Unix(), f.from.Unix())}
 	var args []any
-	for _, c := range []struct{ col, v string }{{"server", f.server}, {"profile", f.profile}, {"proto", f.proto}, {"country", f.country}} {
+	for _, c := range []struct{ col, v string }{{"server", f.server}, {"profile", f.profile}, {"proto", f.proto}, {"country", f.country}, {"kind", f.kind}} {
 		if c.v != "" {
+			if c.col == "kind" && c.v == "unknown" {
+				c.v = "" // not known
+			}
 			w = append(w, c.col+" = ?")
 			args = append(args, c.v)
 		}
@@ -610,8 +616,8 @@ func (f filter) probeWhere() (string, []any) {
 func (s *store) eachProbe(ctx context.Context, f filter, fn func(probe) error) error {
 	where, args := f.probeWhere()
 	order := orderBy(map[string]string{"start": "started", "end": "ended", "dur": "ended - started", "real": "country || real_ip",
-		"server": "server", "profile": "profile", "proto": "proto"}, f.sort, "start", f.desc)
-	rows, err := s.db.QueryContext(ctx, `SELECT server, instance, profile, proto, real_ip, real_port, country, started, ended FROM probes`+
+		"server": "server", "profile": "profile", "proto": "proto", "kind": "kind"}, f.sort, "start", f.desc)
+	rows, err := s.db.QueryContext(ctx, `SELECT server, instance, profile, proto, real_ip, real_port, country, started, ended, kind, cn, reason FROM probes`+
 		where+" ORDER BY "+order+", started DESC LIMIT ? OFFSET ?", append(args, f.limit, f.offset)...)
 	if err != nil {
 		return err
@@ -620,7 +626,7 @@ func (s *store) eachProbe(ctx context.Context, f filter, fn func(probe) error) e
 	for rows.Next() {
 		var p probe
 		var start, end int64
-		if err := rows.Scan(&p.Server, &p.Instance, &p.Profile, &p.Proto, &p.RealIP, &p.RealPort, &p.Country, &start, &end); err != nil {
+		if err := rows.Scan(&p.Server, &p.Instance, &p.Profile, &p.Proto, &p.RealIP, &p.RealPort, &p.Country, &start, &end, &p.Kind, &p.CN, &p.Reason); err != nil {
 			return err
 		}
 		p.Start, p.End = time.Unix(start, 0).UTC(), time.Unix(end, 0).UTC()
@@ -632,9 +638,10 @@ func (s *store) eachProbe(ctx context.Context, f filter, fn func(probe) error) e
 }
 
 type probeSummary struct {
-	Attempts  int          `json:"attempts"`
-	IPs       int          `json:"ips"`
-	Countries []countryUse `json:"countries"` // users = distinct IPs, sessions = attempts
+	Attempts  int            `json:"attempts"`
+	IPs       int            `json:"ips"`
+	Countries []countryUse   `json:"countries"` // users = distinct IPs, sessions = attempts
+	Kinds     map[string]int `json:"kinds"`     // attempts per kind; "" = not known
 }
 
 func (s *store) probeSummary(ctx context.Context, f filter) (p probeSummary, err error) {
@@ -642,6 +649,25 @@ func (s *store) probeSummary(ctx context.Context, f filter) (p probeSummary, err
 	if err = s.db.QueryRowContext(ctx, "SELECT count(*), count(DISTINCT real_ip) FROM probes"+where, args...).Scan(&p.Attempts, &p.IPs); err != nil {
 		return p, err
 	}
+	// per kind without the kind filter: the page offers the other kinds too
+	all := f
+	all.kind = ""
+	kwhere, kargs := all.probeWhere()
+	p.Kinds = map[string]int{}
+	krows, err := s.db.QueryContext(ctx, "SELECT kind, count(*) FROM probes"+kwhere+" GROUP BY kind", kargs...)
+	if err != nil {
+		return p, err
+	}
+	for krows.Next() {
+		var k string
+		var n int
+		if err := krows.Scan(&k, &n); err != nil {
+			krows.Close()
+			return p, err
+		}
+		p.Kinds[k] = n
+	}
+	krows.Close()
 	rows, err := s.db.QueryContext(ctx, `SELECT country, count(DISTINCT real_ip), count(*) FROM probes`+where+
 		` GROUP BY country ORDER BY count(*) DESC`, args...)
 	if err != nil {
@@ -728,6 +754,49 @@ func (s *store) deviceUses(ctx context.Context, f filter) ([]deviceUse, error) {
 		}
 		d.Last = time.Unix(last, 0).UTC()
 		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// unstable is a user whose sessions keep dropping: many sessions in a short time.
+type unstable struct {
+	Server   string    `json:"server"`
+	CN       string    `json:"cn"`
+	Profile  string    `json:"profile"`
+	Sessions int       `json:"sessions"`
+	AvgSecs  float64   `json:"avg_s"` // mean session length
+	Bytes    uint64    `json:"bytes"` // up + down, all of them
+	IPs      int       `json:"ips"`   // distinct real IPs
+	Plat     string    `json:"plat,omitempty"`
+	Last     time.Time `json:"last"`
+}
+
+// unstableUsers lists the users with at least min sessions started since from in one profile,
+// most first: a connection that keeps dropping starts a new one each time. Per profile, so a
+// user of several profiles is not listed for one OpenVPN restart.
+func (s *store) unstableUsers(ctx context.Context, from time.Time, min int, server string) ([]unstable, error) {
+	q := `SELECT server, cn, profile, count(*), avg(ended - started), sum(bytes_rx + bytes_tx),
+			count(DISTINCT real_ip), coalesce(max(CASE WHEN device <> '' THEN device ->> 'plat' END), ''), max(ended)
+		FROM sessions INDEXED BY sessions_started WHERE started >= ? AND cn <> 'UNDEF'`
+	args := []any{from.Unix()}
+	if server != "" {
+		q += " AND server = ?"
+		args = append(args, server)
+	}
+	rows, err := s.db.QueryContext(ctx, q+" GROUP BY server, cn, profile HAVING count(*) >= ? ORDER BY count(*) DESC, cn LIMIT 100", append(args, min)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []unstable{}
+	for rows.Next() {
+		var u unstable
+		var last int64
+		if err := rows.Scan(&u.Server, &u.CN, &u.Profile, &u.Sessions, &u.AvgSecs, &u.Bytes, &u.IPs, &u.Plat, &last); err != nil {
+			return nil, err
+		}
+		u.Last = time.Unix(last, 0).UTC()
+		out = append(out, u)
 	}
 	return out, rows.Err()
 }

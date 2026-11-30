@@ -22,6 +22,7 @@ type Status struct {
 	Time    time.Time
 	Clients []Client
 	Global  map[string]string
+	Log     []LogLine // OpenVPN's log cache ("log all"), oldest first
 }
 
 // Client is one CLIENT_LIST row. Bytes are from the server's point of view:

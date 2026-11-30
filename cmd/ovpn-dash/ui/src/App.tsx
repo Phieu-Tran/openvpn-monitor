@@ -186,7 +186,7 @@ export function App() {
 
         <main className="mx-auto grid w-full max-w-[1600px] min-w-0 content-start gap-4 p-4">
           {banners.map((b) => <Banner key={b.text} tone={b.tone}>{b.text}</Banner>)}
-          {view === "online" && <Online live={live.data} error={live.error} alertRate={alertRate} profiles={profiles} server={server} multi={multi} onSession={setSession} />}
+          {view === "online" && <Online live={live.data} error={live.error} alertRate={alertRate} profiles={profiles} server={server} multi={multi} onSession={setSession} onUser={openUser} />}
           {view === "history" && <Sessions {...props} />}
           {view === "users" && <UserList {...props} />}
           {view === "probes" && <ProbeLog server={server} multi={multi} profiles={profiles} agents={status.data?.agents ?? []} />}

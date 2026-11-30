@@ -149,6 +149,9 @@ CREATE TABLE IF NOT EXISTS probes (
   real_ip   TEXT    NOT NULL,
   real_port INTEGER NOT NULL,
   country   TEXT    NOT NULL DEFAULT '',
+  kind      TEXT    NOT NULL DEFAULT '', -- from OpenVPN's log (agent 0.1.11): see failureKinds
+  cn        TEXT    NOT NULL DEFAULT '', -- the certificate's, when OpenVPN read one
+  reason    TEXT    NOT NULL DEFAULT '', -- OpenVPN's words
   PRIMARY KEY (instance, cid, started)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS probes_ended ON probes (ended);
@@ -240,6 +243,24 @@ func openStore(dir, server string, retention time.Duration, maxBytes int64, coun
 			db.Close()
 			return nil, err
 		}
+	}
+	// ovpn-dash 0.1.10 and older: probes without what OpenVPN's log says.
+	for _, col := range []string{"kind", "cn", "reason"} {
+		var has bool
+		if err := db.QueryRow("SELECT count(*) FROM pragma_table_info('probes') WHERE name = ?", col).Scan(&has); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if !has {
+			if _, err := db.Exec("ALTER TABLE probes ADD COLUMN " + col + " TEXT NOT NULL DEFAULT ''"); err != nil {
+				db.Close()
+				return nil, err
+			}
+		}
+	}
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS probes_ip ON probes (real_ip)"); err != nil {
+		db.Close()
+		return nil, err
 	}
 	// Agent 0.1.3 could report half a device (its first lines already gone from
 	// OpenVPN's log cache): drop those without an OS. Cheap, and a no-op once clean.
@@ -464,7 +485,8 @@ func (s *store) write(r agentResp, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	probe, err := tx.Prepare(`INSERT INTO probes VALUES (?,?,?,?,?,?,?,?,?,?)
+	probe, err := tx.Prepare(`INSERT INTO probes (server, instance, cid, started, ended, profile, proto, real_ip, real_port, country)
+		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT DO UPDATE SET ended = excluded.ended`)
 	if err != nil {
 		return err
@@ -571,7 +593,8 @@ func (s *store) doPrune(now time.Time) error {
 	// Connections that never finished their TLS handshake (CN "UNDEF", never a VPN IP),
 	// stored as sessions by 0.1.8 and older, move to probes. Hourly, so the ones open
 	// during the upgrade follow once closed. Index on cn: cheap.
-	if _, err := s.db.Exec(`INSERT OR IGNORE INTO probes SELECT server, instance, cid, started, ended, profile, proto, real_ip, real_port, country
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO probes (server, instance, cid, started, ended, profile, proto, real_ip, real_port, country)
+			SELECT server, instance, cid, started, ended, profile, proto, real_ip, real_port, country
 			FROM sessions WHERE cn = 'UNDEF' AND vpn_ip = '' AND open = 0;
 		DELETE FROM sessions WHERE cn = 'UNDEF' AND vpn_ip = '' AND open = 0;`); err != nil {
 		return err
@@ -748,6 +771,74 @@ func (s *store) applyLogins(server string, logins []agentLogin) error {
 			if _, err := st.Exec(l.User, l.VPNIP, server, l.IP, l.Port, l.T); err != nil {
 				return err
 			}
+		}
+	}
+	return tx.Commit()
+}
+
+// agentFailure is a connection that never authenticated, as OpenVPN's log tells it
+// (ovpn-agent /api/v1/failures, 0.1.11).
+type agentFailure struct {
+	T        int64  `json:"t"` // reported, the cursor
+	Start    int64  `json:"start"`
+	End      int64  `json:"end"`
+	Instance string `json:"instance"`
+	Profile  string `json:"profile"`
+	Proto    string `json:"proto"`
+	IP       string `json:"ip"`
+	Port     int    `json:"port"`
+	Kind     string `json:"kind"`
+	CN       string `json:"cn"`
+	Reason   string `json:"reason"`
+}
+
+// failureKinds, weakest first (the agent's): a probe keeps the strongest it was given.
+var failureKinds = map[string]int{"reset": 1, "timeout": 2, "tls-crypt": 3, "not-openvpn": 3, "stalled": 4, "cert": 5}
+
+// logOnly marks the cid of a probe known from the log only: no poll saw it (it lasted less
+// than the poll interval), so OpenVPN's client ID is unknown. Real IDs never get there.
+const logOnly = 1 << 32
+
+// applyFailures gives the probes a poll saw (same instance and real IP:port, started during
+// the attempt) what the log says, and adds the attempts no poll saw. Idempotent.
+func (s *store) applyFailures(server string, fails []agentFailure, country func(string) string) error {
+	if len(fails) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	find, err := tx.Prepare(`SELECT cid, started, kind FROM probes INDEXED BY probes_ip
+		WHERE real_ip = ? AND real_port = ? AND instance = ? AND started BETWEEN ? AND ? LIMIT 1`)
+	if err != nil {
+		return err
+	}
+	set, err := tx.Prepare(`UPDATE probes SET kind = ?, cn = ?, reason = ?, ended = max(ended, ?) WHERE instance = ? AND cid = ? AND started = ?`)
+	if err != nil {
+		return err
+	}
+	add, err := tx.Prepare(`INSERT OR IGNORE INTO probes (server, instance, cid, started, ended, profile, proto, real_ip, real_port, country, kind, cn, reason)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	for _, f := range fails {
+		inst := server + "/" + f.Instance
+		var cid, started int64
+		var kind string
+		switch err = find.QueryRow(f.IP, f.Port, inst, f.Start-60, f.End+5).Scan(&cid, &started, &kind); err {
+		case nil:
+			if failureKinds[f.Kind] < failureKinds[kind] {
+				continue
+			}
+			_, err = set.Exec(f.Kind, f.CN, f.Reason, f.End, inst, cid, started)
+		case sql.ErrNoRows:
+			_, err = add.Exec(server, inst, logOnly|int64(f.Port), f.Start, f.End, f.Profile, f.Proto, f.IP, f.Port, country(f.IP), f.Kind, f.CN, f.Reason)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return tx.Commit()

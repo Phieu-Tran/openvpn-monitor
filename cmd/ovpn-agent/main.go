@@ -125,6 +125,12 @@ func (p *poller) handler(token string, flows *flowLog, logins *loginLog) http.Ha
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(logins.status(since, time.Now()))
 	})))
+	// ?since=<unix seconds>: connections that never authenticated, reported from then on.
+	mux.Handle("GET /api/v1/failures", auth(token, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(p.fails.since(since))
+	})))
 	// ?since=<unix seconds>: the minutes after it that are over (the dash passes the last one it has).
 	mux.Handle("GET /api/v1/flows", auth(token, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)

@@ -109,6 +109,7 @@ func (a *api) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/facets", a.facets)
 	mux.HandleFunc("GET /api/probes", a.probes)
 	mux.HandleFunc("GET /api/probes.csv", a.probesCSV)
+	mux.HandleFunc("GET /api/unstable", a.unstable)
 	mux.HandleFunc("GET /api/access", a.access)
 	mux.HandleFunc("GET /api/access.csv", a.accessCSV)
 }
@@ -152,17 +153,34 @@ func (a *api) probes(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// unstable: ?minutes= (default 60) and ?min= sessions (default 5), ?server=.
+func (a *api) unstable(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	minutes, err := strconv.Atoi(q.Get("minutes"))
+	if err != nil || minutes < 1 {
+		minutes = 60
+	}
+	least, err := strconv.Atoi(q.Get("min"))
+	if err != nil || least < 2 {
+		least = 5
+	}
+	list, err := a.store.unstableUsers(r.Context(), time.Now().Add(-time.Duration(min(minutes, 7*24*60))*time.Minute), least, q.Get("server"))
+	if check(w, r, err) {
+		writeJSON(w, map[string]any{"minutes": minutes, "min": least, "users": list})
+	}
+}
+
 func (a *api) probesCSV(w http.ResponseWriter, r *http.Request) {
 	f, ok := a.filter(w, r)
 	if !ok {
 		return
 	}
 	f.limit, f.offset = -1, 0
-	exportCSV(w, r, fileName("not-authenticated", f), []string{"start", "last_seen", "duration_s", "real_ip", "real_port", "country", "server", "profile", "proto"},
+	exportCSV(w, r, fileName("not-authenticated", f), []string{"start", "last_seen", "duration_s", "real_ip", "real_port", "country", "server", "profile", "proto", "kind", "cert_cn", "reason"},
 		func(write func(...string) error) error {
 			return a.store.eachProbe(r.Context(), f, func(p probe) error {
 				return write(csvTime(p.Start), csvTime(p.End), strconv.FormatInt(int64(p.End.Sub(p.Start).Seconds()), 10), p.RealIP,
-					strconv.Itoa(p.RealPort), p.Country, p.Server, p.Profile, p.Proto)
+					strconv.Itoa(p.RealPort), p.Country, p.Server, p.Profile, p.Proto, p.Kind, p.CN, p.Reason)
 			})
 		})
 }
@@ -193,7 +211,7 @@ func (a *api) filter(w http.ResponseWriter, r *http.Request) (filter, bool) {
 	port, _ := strconv.Atoi(q.Get("port"))
 	xport, _ := strconv.Atoi(q.Get("xport"))
 	return filter{from: from, to: to, q: strings.TrimSpace(q.Get("q")), server: q.Get("server"), profile: q.Get("profile"), proto: q.Get("proto"),
-		country: q.Get("country"), cn: q.Get("cn"), plat: q.Get("plat"), alerts: q.Get("alerts") == "1", rate: a.alerts.Rate,
+		country: q.Get("country"), cn: q.Get("cn"), kind: q.Get("kind"), plat: q.Get("plat"), alerts: q.Get("alerts") == "1", rate: a.alerts.Rate,
 		sort: q.Get("sort"), desc: q.Get("dir") != "asc", limit: min(limit, 500), offset: max(offset, 0),
 		port: max(port, 0), xport: max(xport, 0)}, ok
 }

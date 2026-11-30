@@ -3,8 +3,8 @@ import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Heatmap, Legend, Sparkline, TimeChart, seriesColor } from "./charts";
 import { F, M, H, PRESETS, UNDEF, appName, bytes, countryName, duration, osName, rangeKey, rangeParams, rate, relative, sum, useJSON, usePref, addr } from "./lib";
-import type { Heat, Live, LiveRow, Preset, Series } from "./lib";
-import { Badge, ColumnMenu, CountryCards, CountryTag, DataTable, DeviceTag, ICONS, Icon, Panel, ProfileTabs, ProfileTag, Search, Segmented, ServerTag, Toggle, profileColor } from "./ui";
+import type { Heat, Live, LiveRow, Preset, Series, Unstable } from "./lib";
+import { Badge, ColumnMenu, CountryCards, CountryTag, DataTable, DeviceIcon, DeviceTag, ICONS, Icon, Panel, ProfileTabs, ProfileTag, Search, Segmented, ServerTag, Toggle, profileColor } from "./ui";
 import type { Col, Sort } from "./ui";
 
 const CHART_PRESETS: Preset[] = ["5m", "15m", "30m", "1h", "3h", "6h", "12h", "24h", "7d", "30d", "90d"];
@@ -35,8 +35,36 @@ function Kpi({ label, icon, value, sub, tone = "accent", children }: {
   );
 }
 
-export function Online({ live, error, alertRate, profiles, server, multi, onSession }: {
+// Users whose sessions keep dropping: many sessions in the last hour (a phone going to sleep,
+// a weak mobile network). Only shown when there is one.
+function UnstableUsers({ server, multi, profiles, onUser }: { server: string; multi: boolean; profiles: string[]; onUser: (cn: string) => void }) {
+  const only = server ? "&server=" + encodeURIComponent(server) : "";
+  const r = useJSON<{ minutes: number; min: number; users: Unstable[] }>(`unstable-${server}`, () => `api/unstable?minutes=60&min=5${only}`, M);
+  const d = r.data;
+  if (!d?.users.length) return null;
+  return (
+    <Panel title={`Unstable connections: ${d.users.length}`}
+      actions={<span className="text-xs text-muted">{d.min}+ sessions in the last {d.minutes} min: the connection keeps dropping (phone asleep, weak mobile network)</span>}>
+      <ul className={`text-sm ${r.loading ? "stale" : ""}`}>
+        {d.users.map((u) => (
+          <li key={`${u.server}|${u.cn}|${u.profile}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1.5 first:border-t-0">
+            <DeviceIcon plat={u.plat} />
+            <button type="button" className="cursor-pointer font-medium underline-offset-2 hover:underline" onClick={() => onUser(u.cn)}>{u.cn}</button>
+            {multi && <ServerTag name={u.server} />}
+            <ProfileTag name={u.profile} profiles={profiles} />
+            <span className="num ml-auto text-xs text-muted">
+              <b className="text-warning">{u.sessions} sessions</b> · avg {duration(u.avg_s)} · {bytes(u.bytes)}{u.ips > 1 ? ` · ${u.ips} IPs` : ""} · last {relative(Date.parse(u.last))}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+export function Online({ live, error, alertRate, profiles, server, multi, onSession, onUser }: {
   live?: Live; error: string; alertRate: number; profiles: string[]; server: string; multi: boolean; onSession: (s: LiveRow) => void;
+  onUser: (cn: string) => void;
 }) {
   const [saved, setRange] = usePref<Preset>("range", "24h");
   const range: Preset = CHART_PRESETS.includes(saved) ? saved : "24h";
@@ -243,6 +271,8 @@ export function Online({ live, error, alertRate, profiles, server, multi, onSess
           </ul>
         </Card>
       )}
+
+      <UnstableUsers server={server} multi={multi} profiles={profiles} onUser={onUser} />
 
       {live && all.length > 0 && (
         <Panel title="Connecting from" actions={<span className="text-xs text-muted">country of the real IP, online now{country && " · a card filters the sessions below"}</span>}>

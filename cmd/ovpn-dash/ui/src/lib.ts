@@ -46,8 +46,12 @@ export interface Access {
 }
 export interface Probe {
   server: string; instance: string; profile: string; proto: string; real_ip: string; real_port: number; country?: string; start: string; end: string;
+  kind?: string; cn?: string; reason?: string;
 }
-export interface Probes { probes: Probe[]; summary: { attempts: number; ips: number; countries: CountryUse[] } }
+export interface Probes { probes: Probe[]; summary: { attempts: number; ips: number; countries: CountryUse[]; kinds: Record<string, number> } }
+export interface Unstable {
+  server: string; cn: string; profile: string; sessions: number; avg_s: number; bytes: number; ips: number; plat?: string; last: string;
+}
 export interface CountryUse { country: string; users: number; sessions: number; bytes: number }
 export interface History {
   sessions: SessionRecord[];
@@ -74,7 +78,7 @@ export interface Heat { cells: { day: number; hour: number; avg: number; max: nu
 export interface Facets { servers: string[]; profiles: string[]; countries: string[]; plats: string[] }
 export interface Status {
   version: string; geoip: string; geoip_ok: boolean; alerts: { rate: number };
-  agents: { name: string; ok: boolean; error?: string; version?: string; flows?: string; flows_dropped?: number; logins?: string }[];
+  agents: { name: string; ok: boolean; error?: string; version?: string; flows?: string; flows_dropped?: number; logins?: string; failures?: string }[];
   store: {
     sessions: number; open: number; samples: number; oldest?: string; write_errors: number;
     retention_days: number; data_bytes: number; max_bytes: number; trimmed?: string;

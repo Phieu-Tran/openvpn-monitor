@@ -376,7 +376,7 @@ func TestUndef(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/probes.csv?q=198.51", nil))
-	if body := w.Body.String(); !strings.Contains(body, ",198.51.100.9,0,US,a,all-dev,udp\r\n") || strings.Count(body, "\n") != 2 {
+	if body := w.Body.String(); !strings.Contains(body, ",198.51.100.9,0,US,a,all-dev,udp,,,\r\n") || strings.Count(body, "\n") != 2 {
 		t.Errorf("csv: %q", body)
 	}
 
@@ -400,8 +400,8 @@ func TestLoginsNameUndef(t *testing.T) {
 		}
 	}
 	// a user filed as a probe (dash 0.1.9 moving 0.1.8 data), a real scan, an UNDEF session
-	ins("INSERT INTO probes VALUES ('a', 'a/openvpn-tcp-sale-v2', 7, ?, ?, 'sale', 'tcp', '198.51.100.86', 60769, 'VN')", t0, t0+24)
-	ins("INSERT INTO probes VALUES ('a', 'a/openvpn-tcp-sale-v2', 8, ?, ?, 'sale', 'tcp', '192.0.2.66', 40000, 'NL')", t0, t0+10)
+	ins("INSERT INTO probes (server, instance, cid, started, ended, profile, proto, real_ip, real_port, country) VALUES ('a', 'a/openvpn-tcp-sale-v2', 7, ?, ?, 'sale', 'tcp', '198.51.100.86', 60769, 'VN')", t0, t0+24)
+	ins("INSERT INTO probes (server, instance, cid, started, ended, profile, proto, real_ip, real_port, country) VALUES ('a', 'a/openvpn-tcp-sale-v2', 8, ?, ?, 'sale', 'tcp', '192.0.2.66', 40000, 'NL')", t0, t0+10)
 	tx, _ := s.db.Begin()
 	st, _ := tx.Prepare(upsertSQL)
 	upsert(st, record{Server: "a", CN: unauthenticated, Profile: "sale", Proto: "udp", Instance: "a/openvpn-udp-sale-v2", CID: 9,
@@ -451,5 +451,164 @@ func TestLoginsNameUndef(t *testing.T) {
 	rows.Close()
 	if len(probes) != 1 || probes[0] != "192.0.2.66" {
 		t.Errorf("probes left: %v", probes)
+	}
+}
+
+// /metrics counts what the page shows: attempts that never authenticated, logins, access-log connections.
+func TestMetricsCounters(t *testing.T) {
+	min := time.Now().Truncate(time.Minute).Add(-2 * time.Minute).Unix()
+	step := 0
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/flows":
+			fl := []agentFlow{}
+			if r.URL.Query().Get("since") == "0" {
+				fl = []agentFlow{{T: min, Src: "10.8.0.2", Dst: "192.0.2.10", Port: 445, Proto: "tcp", First: min, Last: min, N: 5},
+					{T: min, Src: "10.8.0.2", Dst: "10.8.0.1", Port: 53, Proto: "udp", First: min, Last: min, N: 2}} // the server itself
+			}
+			json.NewEncoder(w).Encode(map[string]any{"enabled": true, "skip": []string{"10.8.0.1"}, "flows": fl})
+		case "/api/v1/failures":
+			f := []agentFailure{{T: 100, Start: 40, End: 100, Instance: "openvpn-udp-all-dev-v2", Profile: "all-dev", Proto: "udp", IP: "192.0.2.9", Port: 1, Kind: "timeout"}} // before: not counted
+			if step > 0 {
+				f = append(f, agentFailure{T: 105, Start: 104, End: 104, Instance: "openvpn-udp-all-dev-v2", Profile: "all-dev", Proto: "udp", IP: "192.0.2.9", Port: 2, Kind: "not-openvpn"})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"enabled": true, "failures": f})
+		case "/api/v1/logins":
+			l := []agentLogin{{T: 100, Profile: "all-dev", User: "u1"}} // first answer: history, not counted
+			if step > 0 {
+				l = append(l, agentLogin{T: 160, Profile: "all-dev", User: "u2"})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"enabled": true, "logins": l})
+		default:
+			r := resp(true, 1, 2, 3)
+			r.Instances[0].Sessions[1].CN = unauthenticated // cid 2: a user mid-handshake
+			r.Instances[0].Sessions[2].CN = unauthenticated // cid 3: a scan
+			if step > 0 {
+				r = resp(true, 1, 2) // cid 2 authenticated, cid 3 gone
+			}
+			json.NewEncoder(w).Encode(r)
+		}
+	}))
+	defer agent.Close()
+	st := open(t, t.TempDir(), 90*24*time.Hour, 0)
+	agents, _ := parseAgents("a=" + agent.URL)
+	p := &poller{servers: agents, client: agent.Client(), store: st, geo: newGeo("", "")}
+	p.poll()
+	if m := metrics(p.status(), st.status()); !strings.Contains(m, `ovpn_dash_instance_unauthenticated{server="a",instance="openvpn-udp-all-dev-v2",profile="all-dev"} 2`) {
+		t.Fatalf("first poll:\n%s", m)
+	}
+	step = 1
+	p.poll()
+	m := metrics(p.status(), st.status())
+	for _, want := range []string{
+		`ovpn_dash_unauthenticated_total{server="a",profile="all-dev",kind="not-openvpn"} 1`,
+		`ovpn_dash_failures_up{server="a"} 1`,
+		`ovpn_dash_logins_total{server="a",profile="all-dev"} 1`,
+		`ovpn_dash_access_connections_total{server="a"} 5`,
+		`ovpn_dash_instance_clients{server="a",instance="openvpn-udp-all-dev-v2",profile="all-dev"} 2`,
+		`ovpn_dash_instance_unauthenticated{server="a",instance="openvpn-udp-all-dev-v2",profile="all-dev"} 0`,
+		`ovpn_dash_instance_up{server="a",instance="openvpn-udp-all-dev-v2",profile="all-dev"} 1`,
+		`ovpn_dash_access_log_up{server="a"} 1`,
+		`ovpn_dash_connect_history_up{server="a"} 1`,
+	} {
+		if !strings.Contains(m, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(m, `kind="timeout"`) {
+		t.Error("the first answer counted")
+	}
+	if t.Failed() {
+		t.Log(m)
+	}
+}
+
+// What OpenVPN's log says goes onto the probe a poll saw; an attempt no poll saw is added;
+// a weaker report never replaces a stronger one; the same report twice changes nothing.
+func TestApplyFailures(t *testing.T) {
+	s := open(t, t.TempDir(), 90*24*time.Hour, 0)
+	t0 := at(0).Unix()
+	if _, err := s.db.Exec(`INSERT INTO probes (server, instance, cid, started, ended, profile, proto, real_ip, real_port, country)
+		VALUES ('a', 'a/openvpn-tcp-sale-v2', 7, ?, ?, 'sale', 'tcp', '198.51.100.41', 2250, 'VN')`, t0, t0+55); err != nil {
+		t.Fatal(err)
+	}
+	f := []agentFailure{
+		{T: t0 + 61, Start: t0, End: t0 + 60, Instance: "openvpn-tcp-sale-v2", Profile: "sale", Proto: "tcp", IP: "198.51.100.41", Port: 2250,
+			Kind: "stalled", Reason: "TLS key negotiation failed to occur within 60 seconds"},
+		{T: t0 + 61, Start: t0 + 5, End: t0 + 5, Instance: "openvpn-tcp-sale-v2", Profile: "sale", Proto: "tcp", IP: "192.0.2.66", Port: 40000,
+			Kind: "not-openvpn", Reason: "WARNING: Bad encapsulated packet length from peer"},
+		{T: t0 + 61, Start: t0 + 6, End: t0 + 6, Instance: "openvpn-tcp-sale-v2", Profile: "sale", Proto: "tcp", IP: "192.0.2.70", Port: 1194,
+			Kind: "cert", CN: "sale-bob", Reason: "certificate has expired"},
+	}
+	cc := func(ip string) string { return map[string]string{"192.0.2.66": "NL"}[ip] }
+	for range 2 {
+		if err := s.applyFailures("a", f, cc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	weaker := f[0]
+	weaker.Kind = "reset"
+	if err := s.applyFailures("a", []agentFailure{weaker}, cc); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]probe{}
+	if err := s.eachProbe(context.Background(), filter{from: at(-1), to: at(5), limit: 10}, func(p probe) error { got[p.RealIP] = p; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("probes: %+v", got)
+	}
+	if p := got["198.51.100.41"]; p.Kind != "stalled" || p.Country != "VN" || p.End.Unix() != t0+60 {
+		t.Errorf("seen by a poll: %+v", p)
+	}
+	if p := got["192.0.2.66"]; p.Kind != "not-openvpn" || p.Country != "NL" || p.Start.Unix() != t0+5 {
+		t.Errorf("log only: %+v", p)
+	}
+	if p := got["192.0.2.70"]; p.Kind != "cert" || p.CN != "sale-bob" || p.Reason != "certificate has expired" {
+		t.Errorf("certificate: %+v", p)
+	}
+	sum, err := s.probeSummary(context.Background(), filter{from: at(-1), to: at(5), kind: "cert"})
+	if err != nil || sum.Attempts != 1 {
+		t.Errorf("kind filter: %+v %v", sum, err)
+	}
+	if sum, _ := s.probeSummary(context.Background(), filter{from: at(-1), to: at(5)}); sum.Kinds["stalled"] != 1 || sum.Kinds["not-openvpn"] != 1 {
+		t.Errorf("kinds: %+v", sum.Kinds)
+	}
+}
+
+// A user with many sessions in the last hour is listed; one with a few, or with old ones, is not.
+func TestUnstableUsers(t *testing.T) {
+	s := open(t, t.TempDir(), 90*24*time.Hour, 0)
+	now := time.Now().Truncate(time.Second)
+	tx, _ := s.db.Begin()
+	st, _ := tx.Prepare(upsertSQL)
+	add := func(cn string, cid uint64, ago time.Duration) {
+		start := now.Add(-ago)
+		if err := upsert(st, record{Server: "a", CN: cn, Profile: "sale", Proto: "udp", Instance: "a/openvpn-udp-sale-v2", CID: cid,
+			RealIP: "198.51.100.5", RealPort: int(cid), Start: start, End: start.Add(20 * time.Second), BytesRx: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 6 {
+		add("sale-alice", uint64(i+1), time.Duration(i+1)*5*time.Minute)
+	}
+	add("sale-bob", 20, 10*time.Minute)
+	add("sale-bob", 21, 20*time.Minute)
+	for i := range 6 {
+		add("sale-carol", uint64(30+i), 3*time.Hour+time.Duration(i)*time.Minute)
+	}
+	for i, prof := range []string{"p1", "p2", "p3", "p4", "p5", "p6"} { // one session per profile (an OpenVPN restart)
+		if err := upsert(st, record{Server: "a", CN: "ops", Profile: prof, Proto: "udp", Instance: "a/openvpn-udp-" + prof + "-v2", CID: uint64(50 + i),
+			RealIP: "198.51.100.6", Start: now.Add(-5 * time.Minute), End: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx.Commit()
+	got, err := s.unstableUsers(context.Background(), now.Add(-time.Hour), 5, "")
+	if err != nil || len(got) != 1 || got[0].CN != "sale-alice" || got[0].Sessions != 6 || got[0].AvgSecs != 20 || got[0].IPs != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if got, _ := s.unstableUsers(context.Background(), now.Add(-time.Hour), 5, "b"); len(got) != 0 {
+		t.Errorf("server b: %+v", got)
 	}
 }

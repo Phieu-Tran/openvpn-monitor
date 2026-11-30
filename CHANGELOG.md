@@ -4,6 +4,26 @@ Versions apply to both images, `ovpn-agent` and `ovpn-dash`. Upgrade: load the n
 change the version on the `image:` line of each host's `docker-compose.yml`,
 `docker compose up -d` (see README, Upgrade).
 
+## 0.1.11 - 2026-11-30
+
+Upgrade the agents too (they read OpenVPN's log). Nothing to mount or configure.
+
+### Added
+
+- "Not authenticated" says what each attempt was, from OpenVPN's own log lines (the `log all`
+  cache the agent already reads): certificate rejected (with the certificate's name and why),
+  valid certificate but TLS stuck, no tls-crypt key, scan (not OpenVPN), timed out, closed.
+  Cards per kind filter the list; hover a row for OpenVPN's words. The attempts too short for
+  a poll to see (most scans) are listed too: before, they were missing. `kind` in
+  `/api/probes`, CSV and `/api/v1/failures` on the agent. See README, "What a Not authenticated
+  attempt was".
+- Online: "Unstable connections", users with 5 or more sessions started in the last hour in one
+  profile (a phone going to sleep, a weak mobile network). `/api/unstable`.
+- `/metrics` on the dash covers every server, so Prometheus needs to scrape only the dash: per
+  instance up, authenticated clients and connections not authenticated yet; counters of "Not
+  authenticated" attempts (per kind), of logins and of access-log connections; whether each
+  agent records the access log, reads the connect history and reports failures. See README, API.
+
 ## 0.1.10 - 2026-11-27
 
 Upgrade the agents too, with the new data/log volumes (see README, "Connect history").

@@ -18,18 +18,19 @@ type Device struct {
 	HWAddr  string `json:"hwaddr,omitempty"`   // IV_HWADDR (only with push-peer-info)
 }
 
-// ReadPeerInfo reads "log all" output until END and returns the device each
-// address reported, keyed by AddrKey. A later handshake of the same address wins.
-//
-// The cache drops its oldest lines first, and the agent's own polls fill it fast
-// (~250 lines = ~4 min), so the oldest block is often cut at the top: lines of an
-// address count only after its IV_VER (the first line of every handshake).
-func ReadPeerInfo(r io.Reader) (map[string]Device, error) {
-	out := map[string]Device{}
+// LogLine is one line of OpenVPN's log cache ("log all"): unix time and message.
+type LogLine struct {
+	T   int64
+	Msg string
+}
+
+// ReadLog reads "log all" output until END.
+func ReadLog(r io.Reader) ([]LogLine, error) {
+	var out []LogLine
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
+		line := strings.TrimRight(sc.Text(), "")
 		if line == "END" {
 			return out, nil
 		}
@@ -37,9 +38,39 @@ func ReadPeerInfo(r io.Reader) (map[string]Device, error) {
 			return nil, fmt.Errorf("management: %s", strings.TrimSpace(line[len("ERROR:"):]))
 		}
 		// "1795746178,I,1.2.3.4:51234 peer info: IV_PLAT=win"
-		_, msg, _ := strings.Cut(line, ",")
-		_, msg, _ = strings.Cut(msg, ",")
-		addr, kv, ok := strings.Cut(msg, " peer info: ")
+		ts, rest, ok := strings.Cut(line, ",")
+		t, err := strconv.ParseInt(ts, 10, 64)
+		if !ok || err != nil {
+			continue // the >INFO banner
+		}
+		_, msg, _ := strings.Cut(rest, ",")
+		out = append(out, LogLine{T: t, Msg: msg})
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrNoEnd
+}
+
+// ReadPeerInfo is ReadLog, then PeerInfo.
+func ReadPeerInfo(r io.Reader) (map[string]Device, error) {
+	lines, err := ReadLog(r)
+	if err != nil {
+		return nil, err
+	}
+	return PeerInfo(lines), nil
+}
+
+// PeerInfo returns the device each address reported, keyed by AddrKey. A later
+// handshake of the same address wins.
+//
+// The cache drops its oldest lines first, and the agent's own polls fill it fast
+// (~250 lines = ~4 min), so the oldest block is often cut at the top: lines of an
+// address count only after its IV_VER (the first line of every handshake).
+func PeerInfo(lines []LogLine) map[string]Device {
+	out := map[string]Device{}
+	for _, l := range lines {
+		addr, kv, ok := strings.Cut(l.Msg, " peer info: ")
 		if !ok {
 			continue
 		}
@@ -68,10 +99,7 @@ func ReadPeerInfo(r io.Reader) (map[string]Device, error) {
 		}
 		out[key] = d
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return nil, ErrNoEnd
+	return out
 }
 
 // AddrKey identifies a client by real IP and port, the same way in "status 3" and the log.
