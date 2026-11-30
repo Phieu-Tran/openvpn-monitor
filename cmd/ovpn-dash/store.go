@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -156,6 +157,14 @@ CREATE TABLE IF NOT EXISTS probes (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS probes_ended ON probes (ended);
 CREATE INDEX IF NOT EXISTS flows_cn ON flows (cn, t);
+-- logins to this dashboard (data/users), kept as long as the history
+CREATE TABLE IF NOT EXISTS dash_logins (
+  t    INTEGER NOT NULL, -- unix seconds
+  user TEXT    NOT NULL, -- as typed, also when wrong
+  ip   TEXT    NOT NULL,
+  ok   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dash_logins_t ON dash_logins (t);
 ` + samplesSchema
 
 // samplesSchema: one row per server and minute; the servers of one poll share t.
@@ -572,7 +581,7 @@ func (s *store) prune(now time.Time) {
 func (s *store) delete(before int64) (int64, error) {
 	var n int64
 	for _, q := range []string{"DELETE FROM sessions WHERE open = 0 AND ended < ?", "DELETE FROM samples WHERE t < ?", "DELETE FROM flows WHERE t < ?",
-		"DELETE FROM probes WHERE ended < ?"} {
+		"DELETE FROM probes WHERE ended < ?", "DELETE FROM dash_logins WHERE t < ?"} {
 		res, err := s.db.Exec(q, before)
 		if err != nil {
 			return n, err
@@ -1018,4 +1027,39 @@ func (s *store) knownDevices() (map[string]mgmt.Device, error) {
 
 func sessionKey(instance string, cid uint64, started int64) string {
 	return fmt.Sprintf("%s|%d|%d", instance, cid, started)
+}
+
+// dashLogin is one login attempt to this dashboard.
+type dashLogin struct {
+	ID   int64     `json:"id"`
+	T    time.Time `json:"t"`
+	User string    `json:"user"`
+	IP   string    `json:"ip"`
+	OK   bool      `json:"ok"`
+}
+
+func (s *store) addDashLogin(user, ip string, ok bool) {
+	if _, err := s.db.Exec("INSERT INTO dash_logins VALUES (unixepoch(), ?, ?, ?)", user, ip, ok); err != nil {
+		s.failed(fmt.Errorf("dash login: %w", err))
+	}
+}
+
+// dashLogins returns the newest attempts first. ponytail: last 1000, no paging; add when that is not enough.
+func (s *store) dashLogins(ctx context.Context) ([]dashLogin, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT rowid, t, user, ip, ok FROM dash_logins ORDER BY t DESC, rowid DESC LIMIT 1000")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []dashLogin{}
+	for rows.Next() {
+		var l dashLogin
+		var t int64
+		if err := rows.Scan(&l.ID, &t, &l.User, &l.IP, &l.OK); err != nil {
+			return nil, err
+		}
+		l.T = time.Unix(t, 0)
+		out = append(out, l)
+	}
+	return out, rows.Err()
 }

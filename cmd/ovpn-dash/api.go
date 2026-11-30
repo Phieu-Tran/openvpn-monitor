@@ -112,6 +112,12 @@ func (a *api) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/unstable", a.unstable)
 	mux.HandleFunc("GET /api/access", a.access)
 	mux.HandleFunc("GET /api/access.csv", a.accessCSV)
+	mux.HandleFunc("GET /api/dash-logins", func(w http.ResponseWriter, r *http.Request) {
+		list, err := a.store.dashLogins(r.Context())
+		if check(w, r, err) {
+			writeJSON(w, map[string]any{"logins": list})
+		}
+	})
 }
 
 func (a *api) access(w http.ResponseWriter, r *http.Request) {

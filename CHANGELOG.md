@@ -4,6 +4,19 @@ Versions apply to both images, `ovpn-agent` and `ovpn-dash`. Upgrade: load the n
 change the version on the `image:` line of each host's `docker-compose.yml`,
 `docker compose up -d` (see README, Upgrade).
 
+## 0.1.12 - 2026-11-30
+
+Dash only. Nothing changes until `data/users` exists.
+
+### Added
+
+- Login (user + password) on the dash itself: `docker compose exec dash /app -passwd <name>`
+  writes `data/users` (PBKDF2-SHA256), restart once for the first user. `/api/*` answers 401
+  without a session (cookie, 7 days); the page shows a login form and a Log out button.
+  Failed logins are slowed to one per second. See README, "Login".
+- "Dashboard logins" view: every login attempt (time, user, IP, result), kept as long as the
+  history. `/api/dash-logins`.
+
 ## 0.1.11 - 2026-11-30
 
 Upgrade the agents too (they read OpenVPN's log). Nothing to mount or configure.

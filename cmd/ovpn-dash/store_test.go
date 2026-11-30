@@ -429,3 +429,19 @@ func TestStoreDevice(t *testing.T) {
 		t.Fatalf("after cleanup: %+v", got)
 	}
 }
+
+func TestDashLogins(t *testing.T) {
+	s := open(t, t.TempDir(), 90*24*time.Hour, 0)
+	s.addDashLogin("an", "10.0.0.1", false)
+	s.addDashLogin("an", "10.0.0.1", true)
+	got, err := s.dashLogins(t.Context())
+	if err != nil || len(got) != 2 || !got[0].OK || got[1].OK || got[0].IP != "10.0.0.1" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := s.delete(time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.dashLogins(t.Context()); len(got) != 0 {
+		t.Fatalf("retention kept %d", len(got))
+	}
+}

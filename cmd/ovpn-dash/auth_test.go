@@ -1,0 +1,75 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAuth(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "users")
+	if err := setPassword(file, "an", strings.NewReader("short\n")); err == nil {
+		t.Fatal("short password accepted")
+	}
+	for _, u := range []string{"an", "binh"} {
+		if err := setPassword(file, u, strings.NewReader("secret-"+u+"\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := newAuth(file)
+	var noted []string
+	a.record = func(user, ip string, ok bool) { noted = append(noted, user+map[bool]string{true: "+", false: "-"}[ok]) }
+	if !a.on {
+		t.Fatal("login off with a users file")
+	}
+	mux := http.NewServeMux()
+	a.routes(mux)
+	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("data")) })
+	h := a.wrap(mux)
+	do := func(method, path, body string, c *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if c != nil {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	if w := do("GET", "/api/sessions", "", nil); w.Code != 401 {
+		t.Fatalf("no cookie: %d", w.Code)
+	}
+	if w := do("POST", "/api/login", `{"user":"an","password":"secret-binh"}`, nil); w.Code != 401 {
+		t.Fatalf("wrong password: %d", w.Code)
+	}
+	w := do("POST", "/api/login", `{"user":"an","password":"secret-an"}`, nil)
+	if w.Code != 200 || len(w.Result().Cookies()) != 1 {
+		t.Fatalf("login: %d %s", w.Code, w.Body)
+	}
+	c := w.Result().Cookies()[0]
+	if strings.Join(noted, " ") != "an- an+" {
+		t.Fatalf("recorded: %v", noted)
+	}
+	if w := do("GET", "/api/sessions", "", c); w.Code != 200 || w.Body.String() != "data" {
+		t.Fatalf("with cookie: %d", w.Code)
+	}
+	if w := do("GET", "/api/me", "", c); !strings.Contains(w.Body.String(), `"user":"an"`) {
+		t.Fatalf("me: %s", w.Body)
+	}
+	forged := *c
+	forged.Value = strings.Replace(c.Value, c.Value[:strings.IndexByte(c.Value, '.')], "YmluaA", 1) // "binh"
+	if w := do("GET", "/api/sessions", "", &forged); w.Code != 401 {
+		t.Fatalf("forged name: %d", w.Code)
+	}
+	// a new password (or removing the user) ends the session; other users are kept
+	setPassword(file, "an", strings.NewReader("\n"))
+	if w := do("GET", "/api/sessions", "", c); w.Code != 401 {
+		t.Fatalf("removed user: %d", w.Code)
+	}
+	if a.lookup("binh") == "" || a.lookup("an") != "" {
+		t.Fatal("remove touched the wrong user")
+	}
+}

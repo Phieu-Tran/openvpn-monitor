@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +48,7 @@ func main() {
 	check := flag.Bool("check", false, "check token, data directory, agent and this dash, print a report and exit")
 	healthcheck := flag.Bool("healthcheck", false, "exit 0 if this dash answers /healthz (Docker HEALTHCHECK)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	passwd := flag.String("passwd", "", "add a dashboard login user or change its password (read from stdin; empty removes it) and exit")
 	flag.Parse()
 
 	var alerts alertConfig
@@ -74,6 +76,12 @@ func main() {
 		app.Healthcheck(*listen)
 	case *check:
 		selfCheck(*listen, agents, *tokenFile, *dataDir, *geoPath)
+	case *passwd != "":
+		if err := setPassword(filepath.Join(*dataDir, "users"), *passwd, os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("saved in", filepath.Join(*dataDir, "users"), "- restart the dash if this is the first user")
+		return
 	case *doBackup:
 		dest, err := backup(*dataDir, time.Now())
 		if err != nil {
@@ -135,8 +143,16 @@ func main() {
 		io.WriteString(w, metrics(p.status(), st.status()))
 	})
 	(&api{store: st, alerts: alerts}).routes(mux)
+	login := newAuth(filepath.Join(*dataDir, "users"))
+	login.record = st.addDashLogin
+	login.routes(mux)
+	if login.on {
+		log.Printf("login: on, users in %s", login.file)
+	} else {
+		log.Printf("login: off, no %s (ovpn-dash -passwd <name> creates it)", login.file)
+	}
 
-	srv := &http.Server{Addr: *listen, Handler: secure(mux), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+	srv := &http.Server{Addr: *listen, Handler: secure(login.wrap(mux)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	for _, a := range agents {
 		log.Printf("agent %s: %s", a.name, a.base)

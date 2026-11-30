@@ -178,6 +178,7 @@ export function appName(d?: Device) {
 export async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
   const r = await fetch(url, { cache: "no-store", signal });
   const j = (r.headers.get("Content-Type") ?? "").includes("json") ? await r.json() : null;
+  if (r.status === 401 && j?.error === "login required") location.reload(); // session ended: back to the login form
   if (!r.ok || !j) throw new Error(j?.error || `HTTP ${r.status} ${r.statusText}`.trim());
   return j as T;
 }

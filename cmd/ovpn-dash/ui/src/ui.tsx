@@ -274,6 +274,7 @@ export const ICONS = {
   device: "M5 5h14v10H5zM2 19h20M10 15v4M14 15v4",
   log: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
   shield: "M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6zM12 8v4M12 16h.01",
+  key: "M7.5 19a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9M10.7 11.3 20 2M16 6l3 3M14 8l2 2",
 };
 export const Icon = ({ name, className = "size-5" }: { name: keyof typeof ICONS; className?: string }) => (
   <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" stroke="currentColor" strokeWidth={1.8}
