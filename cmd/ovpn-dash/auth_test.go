@@ -10,6 +10,12 @@ import (
 
 func TestAuth(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "users")
+	// no users file: nothing is open
+	w0 := httptest.NewRecorder()
+	newAuth(file).wrap(http.NotFoundHandler()).ServeHTTP(w0, httptest.NewRequest("GET", "/api/sessions", nil))
+	if w0.Code != 401 || newAuth(file).hasUsers() {
+		t.Fatalf("no users file: %d", w0.Code)
+	}
 	if err := setPassword(file, "an", strings.NewReader("short\n")); err == nil {
 		t.Fatal("short password accepted")
 	}
@@ -21,8 +27,8 @@ func TestAuth(t *testing.T) {
 	a := newAuth(file)
 	var noted []string
 	a.record = func(user, ip string, ok bool) { noted = append(noted, user+map[bool]string{true: "+", false: "-"}[ok]) }
-	if !a.on {
-		t.Fatal("login off with a users file")
+	if !a.hasUsers() {
+		t.Fatal("users not seen")
 	}
 	mux := http.NewServeMux()
 	a.routes(mux)

@@ -2,14 +2,14 @@
 # Copy to docker-compose.yml and .env.example to .env on the host (both are not in git).
 # Folder on the host: docker-compose.yml + .env + data/ (owner 65532): data/agent.token (0600)
 # and the session history the dash writes there. Point Nginx at http://127.0.0.1:9178
-# (TLS, allow only your LAN, basic auth).
+# (TLS, allow only your LAN), then add a login: docker compose exec dash /app -passwd <name>.
 #   check after install:  docker compose ps                   -> (healthy)
 #                         docker compose exec dash /app -check -> all checks passed
 name: ovpn-dash
 
 services:
   dash:
-    image: vihat/ovpn-dash:0.1.12
+    image: vihat/ovpn-dash:0.1.13
     restart: unless-stopped
     environment:
       OVPN_LISTEN: ":8080"

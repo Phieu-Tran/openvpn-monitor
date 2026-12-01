@@ -24,8 +24,8 @@ import (
 )
 
 // Login. data/users holds one "name:salt:hash" line per user (PBKDF2-SHA256), written by
-// `ovpn-dash -passwd <name>`. Without that file at start the dash has no login of its own
-// (Nginx basic auth as before). The page and /healthz, /metrics stay open; /api/* needs a session.
+// `ovpn-dash -passwd <name>`. Login is always required: with no user (no file, empty file)
+// nobody gets in. The page and /healthz, /metrics stay open; /api/* needs a session.
 
 const (
 	pbkdfIter  = 600_000
@@ -34,7 +34,6 @@ const (
 )
 
 type auth struct {
-	on     bool
 	file   string
 	record func(user, ip string, ok bool) // keeps each attempt (store); nil = log only
 	key    []byte                         // signs session cookies; ponytail: new on every start, so a restart logs everyone out
@@ -42,8 +41,13 @@ type auth struct {
 }
 
 func newAuth(file string) *auth {
-	_, err := os.Stat(file)
-	return &auth{on: err == nil, file: file, key: []byte(rand.Text())}
+	return &auth{file: file, key: []byte(rand.Text())}
+}
+
+// hasUsers tells the login page to explain how to add the first user.
+func (a *auth) hasUsers() bool {
+	b, _ := os.ReadFile(a.file)
+	return strings.Contains(string(b), ":")
 }
 
 func hashPassword(pw string, salt []byte) string {
@@ -111,7 +115,7 @@ func (a *auth) user(r *http.Request) string {
 
 func (a *auth) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"user": a.user(r), "login": a.on})
+		writeJSON(w, map[string]any{"user": a.user(r), "users": a.hasUsers()})
 	})
 	mux.HandleFunc("POST /api/login", a.login)
 	mux.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +128,7 @@ func (a *auth) routes(mux *http.ServeMux) {
 func (a *auth) wrap(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if a.on && strings.HasPrefix(p, "/api/") && p != "/api/login" && p != "/api/me" && a.user(r) == "" {
+		if strings.HasPrefix(p, "/api/") && p != "/api/login" && p != "/api/me" && a.user(r) == "" {
 			jsonError(w, http.StatusUnauthorized, "login required")
 			return
 		}
@@ -133,10 +137,6 @@ func (a *auth) wrap(h http.Handler) http.Handler {
 }
 
 func (a *auth) login(w http.ResponseWriter, r *http.Request) {
-	if !a.on {
-		http.NotFound(w, r)
-		return
-	}
 	var in struct{ User, Password string }
 	// JSON only: a form on another site cannot send it without a CORS preflight.
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") ||

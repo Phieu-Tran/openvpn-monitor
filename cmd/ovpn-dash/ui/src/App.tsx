@@ -52,7 +52,7 @@ const Banner = ({ tone, children }: { tone: "danger" | "warning"; children: stri
 
 export function App({ me }: { me: string }) {
   const { path, query } = useHash();
-  const view = path === "history" || path === "users" || path === "access" || path === "probes" || (path === "logins" && me) ? path : "online";
+  const view = path === "history" || path === "users" || path === "access" || path === "probes" || path === "logins" ? path : "online";
   const [theme, setTheme] = useTheme();
   const [narrow, setNarrow] = usePref("nav.narrow", false);
 
@@ -118,7 +118,7 @@ export function App({ me }: { me: string }) {
   const agentText = live.error ? (live.error.includes("401") && !multi ? "Agent: bad token" : multi ? "Agents unreachable" : "Agent unreachable")
     : !live.data ? "Connecting…" : down.length ? `${down.length} of ${live.data.servers.length} agents down` : "Live";
   const chip = live.error ? "bg-danger-soft text-danger" : !live.data ? "bg-default text-muted" : down.length ? "bg-warning-soft text-warning" : "bg-success-soft text-success";
-  const nav = VIEWS.filter((v) => v.id !== "logins" || me).map((v) => (
+  const nav = VIEWS.map((v) => (
     <a key={v.id} href={`#${v.id}`} aria-current={view === v.id ? "page" : undefined} title={v.label}
       className={`relative flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium whitespace-nowrap transition-colors ${view === v.id ? "bg-accent-soft text-accent-soft-foreground" : "text-muted hover:bg-default hover:text-foreground"}`}>
       <Icon name={v.icon} /><span className={narrow ? "md:hidden" : ""}>{v.label}</span>
@@ -176,11 +176,9 @@ export function App({ me }: { me: string }) {
           <Button isIconOnly size="sm" variant="ghost" aria-label={`Theme: ${theme}. Switch to ${NEXT_THEME[theme]}`} onPress={() => setTheme(NEXT_THEME[theme])}>
             <Icon name={THEME_ICON[theme]} />
           </Button>
-          {me && (
-            <Button size="sm" variant="ghost" aria-label={`Log out ${me}`} onPress={logout}>
-              <span className="max-w-32 truncate max-sm:hidden">{me}</span>Log out
-            </Button>
-          )}
+          <Button size="sm" variant="ghost" aria-label={`Log out ${me}`} onPress={logout}>
+            <span className="max-w-32 truncate max-sm:hidden">{me}</span>Log out
+          </Button>
         </header>
         <nav aria-label="Views" className="flex gap-1 overflow-x-auto border-b border-border bg-surface px-3 py-1.5 md:hidden">{nav}</nav>
         {multi && (

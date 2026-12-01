@@ -4,6 +4,18 @@ Versions apply to both images, `ovpn-agent` and `ovpn-dash`. Upgrade: load the n
 change the version on the `image:` line of each host's `docker-compose.yml`,
 `docker compose up -d` (see README, Upgrade).
 
+## 0.1.13 - 2026-12-01
+
+Dash only. **Add a user before or right after upgrading** (`docker compose exec dash /app
+-passwd <name>`): without one nobody can open the page.
+
+### Changed
+
+- Login is always required. In 0.1.12 no `data/users` file at start meant no login (anyone
+  reaching the dash saw everything, and deleting the file then restarting opened it). Now no
+  file or no user = nobody gets in; the login page says how to add the first user. A new user
+  needs no restart. `/healthz` and `/metrics` stay open.
+
 ## 0.1.12 - 2026-11-30
 
 Dash only. Nothing changes until `data/users` exists.

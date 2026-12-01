@@ -6,7 +6,7 @@ export async function logout() {
   location.reload();
 }
 
-export function Login() {
+export function Login({ noUsers }: { noUsers: boolean }) {
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -30,6 +30,12 @@ export function Login() {
         <Card.Header><Card.Title>OpenVPN Monitor</Card.Title></Card.Header>
         <Card.Content>
           <form onSubmit={submit} className="grid gap-4">
+            {noUsers && (
+              <Alert status="warning"><Alert.Indicator /><Alert.Content>
+                <Alert.Title>No user yet</Alert.Title>
+                <Alert.Description>On the dash host: <code className="mono">docker compose exec dash /app -passwd &lt;name&gt;</code>, then log in here.</Alert.Description>
+              </Alert.Content></Alert>
+            )}
             {error && <Alert status="danger" role="alert"><Alert.Indicator /><Alert.Content><Alert.Title>{error}</Alert.Title></Alert.Content></Alert>}
             <TextField name="username" value={user} onChange={setUser} isRequired autoFocus>
               <Label>User</Label><Input autoComplete="username" />

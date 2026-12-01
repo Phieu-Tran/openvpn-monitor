@@ -5,14 +5,14 @@ import { App } from "./App";
 import { Login } from "./Login";
 import "./app.css";
 
-// Root asks the dash who is logged in; "" with login on = show the login form.
+// Root asks the dash who is logged in; nobody = the login form (also when the dash does not answer).
 function Root() {
-  const [me, setMe] = useState<{ user: string; login: boolean }>();
+  const [me, setMe] = useState<{ user: string; users: boolean }>();
   useEffect(() => {
-    fetch("api/me", { cache: "no-store" }).then((r) => r.json()).then(setMe, () => setMe({ user: "", login: false }));
+    fetch("api/me", { cache: "no-store" }).then((r) => r.json()).then(setMe, () => setMe({ user: "", users: true }));
   }, []);
   if (!me) return null;
-  return me.login && !me.user ? <Login /> : <App me={me.user} />;
+  return me.user ? <App me={me.user} /> : <Login noUsers={!me.users} />;
 }
 
 createRoot(document.getElementById("root")!).render(

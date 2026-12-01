@@ -80,7 +80,7 @@ func main() {
 		if err := setPassword(filepath.Join(*dataDir, "users"), *passwd, os.Stdin); err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println("saved in", filepath.Join(*dataDir, "users"), "- restart the dash if this is the first user")
+		fmt.Println("saved in", filepath.Join(*dataDir, "users"))
 		return
 	case *doBackup:
 		dest, err := backup(*dataDir, time.Now())
@@ -146,10 +146,8 @@ func main() {
 	login := newAuth(filepath.Join(*dataDir, "users"))
 	login.record = st.addDashLogin
 	login.routes(mux)
-	if login.on {
-		log.Printf("login: on, users in %s", login.file)
-	} else {
-		log.Printf("login: off, no %s (ovpn-dash -passwd <name> creates it)", login.file)
+	if !login.hasUsers() {
+		log.Printf("login: no user in %s, nobody can log in: add one with `/app -passwd <name>`", login.file)
 	}
 
 	srv := &http.Server{Addr: *listen, Handler: secure(login.wrap(mux)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
