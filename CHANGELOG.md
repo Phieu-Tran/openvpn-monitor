@@ -4,6 +4,41 @@ Versions apply to both images, `ovpn-agent` and `ovpn-dash`. Upgrade: load the n
 change the version on the `image:` line of each host's `docker-compose.yml`,
 `docker compose up -d` (see README, Upgrade).
 
+## 0.1.14 - 2026-12-09
+
+Dash only. The logins of 0.1.13 stay as they are and become admins: nothing to do on upgrade.
+For "Create VPN" the dash host needs a route to each cluster's API.
+
+### Added
+
+- Roles. An **admin** sees every cluster and manages logins; a **user** sees only the
+  clusters (profile on a server, like `hn/sales`) an admin ticked for it. The dash
+  cuts everything it serves a user down to those: online sessions, history, users, access
+  log, "Not authenticated", charts, CSV, search. See README, "Login".
+- "Accounts" view: admins add, change and delete logins (name, password, role, clusters) on
+  the page; every login changes its own password there. `-passwd <name>` still adds an admin
+  or resets a password from the host.
+- "Create VPN" view: pick a cluster, type an email, and the dash POSTs `{"email": ...}` to
+  that cluster's API. Admins set one API per cluster on the page; a cluster left empty cannot
+  create. A login creates in the clusters it may see and is told why a request failed (no
+  API set, the API's status); the addresses are for admins only. After a VPN is created in a
+  cluster the next one there waits a minute; every request is listed and kept. See README,
+  "Create VPN".
+
+### Changed
+
+- `/api/dash-logins` is `/api/admin/dash-logins`, admins only, like the view. `/api/admin/*`
+  answers 403 to a user.
+- `data/users`: a user's line ends with its clusters, `name:salt:hash:["server/profile",...]`;
+  an admin's line is unchanged. Going back to 0.1.13 keeps the admins and locks the users out.
+- A user's charts have no traffic: samples keep it per server, not per profile.
+
+### Fixed
+
+- "Dashboard logins" rendered twice on every load (a table without a CN column had no row
+  header; React recovered, with an error in the console).
+- The login form's fields were hard to see in the dark theme.
+
 ## 0.1.13 - 2026-12-01
 
 Dash only. **Add a user before or right after upgrading** (`docker compose exec dash /app

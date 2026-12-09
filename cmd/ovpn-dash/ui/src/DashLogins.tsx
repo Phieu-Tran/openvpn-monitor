@@ -7,7 +7,7 @@ import type { Col, Sort } from "./ui";
 interface DashLogin { id: number; t: string; user: string; ip: string; ok: boolean }
 
 export function DashLogins() {
-  const r = useJSON<{ logins: DashLogin[] }>("dash-logins", () => "api/dash-logins", 30000);
+  const r = useJSON<{ logins: DashLogin[] }>("dash-logins", () => "api/admin/dash-logins", 30000);
   const [sort, setSort] = useState<Sort>({ k: "t", dir: -1 });
   const key = (x: DashLogin) => (sort.k === "user" ? x.user : sort.k === "ip" ? x.ip : sort.k === "ok" ? String(x.ok) : x.t);
   const rows = [...(r.data?.logins ?? [])].sort((a, b) => key(a).localeCompare(key(b)) * sort.dir);

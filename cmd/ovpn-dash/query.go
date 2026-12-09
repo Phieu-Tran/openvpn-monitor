@@ -16,8 +16,60 @@ import (
 // vnOffset is Asia/Ho_Chi_Minh (UTC+7, no DST), used for days and hours.
 const vnOffset = 7 * 3600
 
-// filter selects sessions overlapping [from, to]. Empty fields match everything.
+// scope is what a login may see: everything (an admin) or the listed "server/profile"
+// clusters. The zero value sees nothing.
+type scope struct {
+	all   bool
+	allow []string
+}
+
+var everything = scope{all: true}
+
+func (sc scope) has(server, profile string) bool {
+	return sc.all || slices.Contains(sc.allow, server+"/"+profile)
+}
+
+// clusterSQL is "server/profile" of a row in a table with both columns.
+const clusterSQL = "server || '/' || profile"
+
+// in is the condition "cluster is one of a limited scope's"; cluster is SQL like clusterSQL.
+func (sc scope) in(cluster string) (string, []any) {
+	if len(sc.allow) == 0 {
+		return "0", nil
+	}
+	args := make([]any, len(sc.allow))
+	for i, c := range sc.allow {
+		args[i] = c
+	}
+	return cluster + " IN (?" + strings.Repeat(", ?", len(args)-1) + ")", args
+}
+
+// restrict adds the scope to the conditions on a table with server and profile columns.
+func (sc scope) restrict(w []string, args []any) ([]string, []any) {
+	if sc.all {
+		return w, args
+	}
+	in, a := sc.in(clusterSQL)
+	return append(w, in), append(args, a...)
+}
+
+// part lists the servers (i = 0) or profiles (i = 1) of a limited scope, sorted.
+func (sc scope) part(i int) []string {
+	out := []string{}
+	for _, c := range sc.allow {
+		sv, profile, _ := strings.Cut(c, "/")
+		if v := [2]string{sv, profile}[i]; !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// filter selects sessions overlapping [from, to]. Empty fields match everything the
+// scope allows.
 type filter struct {
+	scope                          scope
 	from, to                       time.Time
 	q, profile, proto, country, cn string
 	server, kind                   string // kind: probes only ("unknown" = none)
@@ -69,6 +121,7 @@ func (f filter) where(now time.Time) (string, []any) {
 		w = append(w, `(cn LIKE ? ESCAPE '\' OR real_ip LIKE ? ESCAPE '\' OR vpn_ip LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like)
 	}
+	w, args = f.scope.restrict(w, args)
 	return " WHERE " + strings.Join(w, " AND "), args
 }
 
@@ -350,23 +403,32 @@ func (s *store) userDetail(ctx context.Context, f filter) (d userDetail, err err
 
 // samplesIn sums the samples of one server ("" = all) per poll: t, n, up, total,
 // rx, tx, online = {server: {profile: sessions}}.
-func samplesIn(from, to time.Time, server string) (string, []any) {
-	where, args := "t BETWEEN ? AND ?", []any{from.Unix(), to.Unix()}
+func samplesIn(from, to time.Time, server string, sc scope) (string, []any) {
+	cols, args := "sum(n) AS n, sum(up) AS up, sum(total) AS total, sum(rx) AS rx, sum(tx) AS tx", []any(nil)
+	if !sc.all {
+		// ponytail: a sample holds traffic and instances per server, not per profile, so a
+		// limited login gets the sessions of its clusters and no traffic; per-profile samples
+		// if that is missed. online still names every profile: the caller drops the others.
+		in, a := sc.in("samples.server || '/' || j.key")
+		cols = "sum((SELECT coalesce(sum(j.value), 0) FROM json_each(samples.online) j WHERE " + in + ")) AS n, 0 AS up, 0 AS total, 0.0 AS rx, 0.0 AS tx"
+		args = a
+	}
+	where := "t BETWEEN ? AND ?"
+	args = append(args, from.Unix(), to.Unix())
 	if server != "" {
 		where, args = where+" AND server = ?", append(args, server)
 	}
-	return `(SELECT t, sum(n) AS n, sum(up) AS up, sum(total) AS total, sum(rx) AS rx, sum(tx) AS tx,
-		json_group_object(server, json(online)) AS online FROM samples WHERE ` + where + ` GROUP BY t)`, args
+	return `(SELECT t, ` + cols + `, json_group_object(server, json(online)) AS online FROM samples WHERE ` + where + ` GROUP BY t)`, args
 }
 
 // series returns samples in [from, to], downsampled to at most limit points:
 // per bucket the sample with the most sessions (peaks survive), rates averaged.
-func (s *store) series(ctx context.Context, from, to time.Time, server string, limit int) (time.Duration, []point, error) {
+func (s *store) series(ctx context.Context, from, to time.Time, server string, sc scope, limit int) (time.Duration, []point, error) {
 	step := max(sampleEvery, to.Sub(from)/time.Duration(limit)).Truncate(sampleEvery)
 	if from.Before(time.Now().Add(-compactAfter - compactStep)) {
 		step = max(step, compactStep) // older data has no finer resolution
 	}
-	src, args := samplesIn(from, to, server)
+	src, args := samplesIn(from, to, server, sc)
 	cols := "t, n, up, total, rx, tx, online FROM " + src
 	if step > sampleEvery {
 		sec := int64(step / time.Second)
@@ -394,12 +456,17 @@ func (s *store) series(ctx context.Context, from, to time.Time, server string, l
 		}
 		p.Online, p.Servers = map[string]int{}, map[string]int{}
 		for sv, profiles := range per {
-			n := 0
+			n, mine := 0, sc.all
 			for profile, v := range profiles {
-				p.Online[profile] += v
-				n += v
+				if sc.has(sv, profile) {
+					p.Online[profile] += v
+					n += v
+					mine = true
+				}
 			}
-			p.Servers[sv] = n
+			if mine {
+				p.Servers[sv] = n
+			}
 		}
 		out = append(out, p)
 	}
@@ -414,10 +481,10 @@ type heatCell struct {
 	Max  int     `json:"max"`
 }
 
-func (s *store) heatmap(ctx context.Context, from, to time.Time, server string) ([]heatCell, error) {
+func (s *store) heatmap(ctx context.Context, from, to time.Time, server string, sc scope) ([]heatCell, error) {
 	// Average per calendar hour first, so per-minute and compacted days weigh the same.
 	// 1970-01-01 was a Thursday (4).
-	src, args := samplesIn(from, to, server)
+	src, args := samplesIn(from, to, server, sc)
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT (h / 24 + 4) %% 7, h %% 24, avg(a), max(m) FROM
 		(SELECT (t + %d) / 3600 AS h, avg(n) AS a, max(n) AS m FROM %s GROUP BY h)
 		GROUP BY 1, 2 ORDER BY 1, 2`, vnOffset, src), args...)
@@ -502,6 +569,7 @@ func (f filter) accessWhere() (string, []any) {
 		w = append(w, `(cn LIKE ? ESCAPE '\' OR src LIKE ? ESCAPE '\' OR dst || ':' || port LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like)
 	}
+	w, args = f.scope.restrict(w, args) // rows without a user have no profile: admins only
 	return " WHERE " + strings.Join(w, " AND "), args
 }
 
@@ -610,6 +678,7 @@ func (f filter) probeWhere() (string, []any) {
 		w = append(w, `real_ip LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(f.q)+"%")
 	}
+	w, args = f.scope.restrict(w, args)
 	return " WHERE " + strings.Join(w, " AND "), args
 }
 
@@ -774,7 +843,7 @@ type unstable struct {
 // unstableUsers lists the users with at least min sessions started since from in one profile,
 // most first: a connection that keeps dropping starts a new one each time. Per profile, so a
 // user of several profiles is not listed for one OpenVPN restart.
-func (s *store) unstableUsers(ctx context.Context, from time.Time, min int, server string) ([]unstable, error) {
+func (s *store) unstableUsers(ctx context.Context, from time.Time, min int, server string, sc scope) ([]unstable, error) {
 	q := `SELECT server, cn, profile, count(*), avg(ended - started), sum(bytes_rx + bytes_tx),
 			count(DISTINCT real_ip), coalesce(max(CASE WHEN device <> '' THEN device ->> 'plat' END), ''), max(ended)
 		FROM sessions INDEXED BY sessions_started WHERE started >= ? AND cn <> 'UNDEF'`
@@ -782,6 +851,10 @@ func (s *store) unstableUsers(ctx context.Context, from time.Time, min int, serv
 	if server != "" {
 		q += " AND server = ?"
 		args = append(args, server)
+	}
+	if !sc.all {
+		in, a := sc.in(clusterSQL)
+		q, args = q+" AND "+in, append(args, a...)
 	}
 	rows, err := s.db.QueryContext(ctx, q+" GROUP BY server, cn, profile HAVING count(*) >= ? ORDER BY count(*) DESC, cn LIMIT 100", append(args, min)...)
 	if err != nil {

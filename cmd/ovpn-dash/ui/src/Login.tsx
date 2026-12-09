@@ -32,16 +32,16 @@ export function Login({ noUsers }: { noUsers: boolean }) {
           <form onSubmit={submit} className="grid gap-4">
             {noUsers && (
               <Alert status="warning"><Alert.Indicator /><Alert.Content>
-                <Alert.Title>No user yet</Alert.Title>
-                <Alert.Description>On the dash host: <code className="mono">docker compose exec dash /app -passwd &lt;name&gt;</code>, then log in here.</Alert.Description>
+                <Alert.Title>No login yet</Alert.Title>
+                <Alert.Description>On the dash host: <code className="mono">docker compose exec dash /app -passwd &lt;name&gt;</code> adds the first admin; log in here and add the others on the Accounts page.</Alert.Description>
               </Alert.Content></Alert>
             )}
             {error && <Alert status="danger" role="alert"><Alert.Indicator /><Alert.Content><Alert.Title>{error}</Alert.Title></Alert.Content></Alert>}
             <TextField name="username" value={user} onChange={setUser} isRequired autoFocus>
-              <Label>User</Label><Input autoComplete="username" />
+              <Label>User</Label><Input variant="secondary" autoComplete="username" />
             </TextField>
             <TextField name="password" type="password" value={password} onChange={setPassword} isRequired>
-              <Label>Password</Label><Input autoComplete="current-password" />
+              <Label>Password</Label><Input variant="secondary" autoComplete="current-password" />
             </TextField>
             <Button type="submit" isPending={busy}>Log in</Button>
           </form>

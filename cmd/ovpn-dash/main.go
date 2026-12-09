@@ -48,7 +48,7 @@ func main() {
 	check := flag.Bool("check", false, "check token, data directory, agent and this dash, print a report and exit")
 	healthcheck := flag.Bool("healthcheck", false, "exit 0 if this dash answers /healthz (Docker HEALTHCHECK)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	passwd := flag.String("passwd", "", "add a dashboard login user or change its password (read from stdin; empty removes it) and exit")
+	passwd := flag.String("passwd", "", "add a dashboard admin, or change the password of a login (read from stdin; empty removes it), and exit")
 	flag.Parse()
 
 	var alerts alertConfig
@@ -135,7 +135,15 @@ func main() {
 	mux.HandleFunc("GET /api/sessions", p.serve)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		geoDesc, geoOK := g.status()
-		writeJSON(w, map[string]any{"version": version, "agents": p.status(), "store": st.status(),
+		agents := p.status()
+		if sc := who(r).scope(); !sc.all { // a user: its servers only, without their addresses
+			mine := sc.part(0)
+			agents = slices.DeleteFunc(agents, func(a agentStatus) bool { return !slices.Contains(mine, a.Name) })
+			for i := range agents {
+				agents[i].URL = ""
+			}
+		}
+		writeJSON(w, map[string]any{"version": version, "agents": agents, "store": st.status(),
 			"geoip": geoDesc, "geoip_ok": geoOK, "alerts": alerts})
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
@@ -146,8 +154,9 @@ func main() {
 	login := newAuth(filepath.Join(*dataDir, "users"))
 	login.record = st.addDashLogin
 	login.routes(mux)
+	newIssuer(st, p.clusters).routes(mux)
 	if !login.hasUsers() {
-		log.Printf("login: no user in %s, nobody can log in: add one with `/app -passwd <name>`", login.file)
+		log.Printf("login: no user in %s, nobody can log in: add an admin with `/app -passwd <name>`", login.file)
 	}
 
 	srv := &http.Server{Addr: *listen, Handler: secure(login.wrap(mux)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
@@ -271,6 +280,7 @@ type poller struct {
 	mu   sync.Mutex
 	code int
 	body []byte
+	live liveResp // what body holds when code is 200
 }
 
 // liveResp is /api/sessions: every server's instances, each tagged with its server.
@@ -364,7 +374,7 @@ func (p *poller) poll() {
 	}
 	anyOK := len(failed) < len(p.servers)
 	if anyOK {
-		p.code = http.StatusOK
+		p.code, p.live = http.StatusOK, live
 		p.body, _ = json.Marshal(live)
 	} else {
 		p.code, p.body = fail(strings.Join(failed, "; "))
@@ -585,10 +595,43 @@ func (p *poller) status() []agentStatus {
 	return out
 }
 
+// clusters lists every "server/profile" the agents have reported.
+func (p *poller) clusters() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for _, sv := range p.servers {
+		for _, in := range sv.last {
+			if c := sv.name + "/" + in.Profile; !slices.Contains(out, c) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
 func (p *poller) serve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
-	status, body := p.code, p.body
+	status, body, live := p.code, p.body, p.live
 	p.mu.Unlock()
+	if sc := who(r).scope(); !sc.all { // a user: the instances of its clusters, the servers they are on
+		if status != http.StatusOK {
+			status, body = fail("agents unreachable")
+		} else {
+			mine := liveResp{GeneratedAt: live.GeneratedAt, Servers: []liveServer{}, Instances: []agentInstance{}}
+			for _, sv := range live.Servers {
+				if slices.Contains(sc.part(0), sv.Name) {
+					mine.Servers = append(mine.Servers, sv)
+				}
+			}
+			for _, in := range live.Instances {
+				if sc.has(in.Server, in.Profile) {
+					mine.Instances = append(mine.Instances, in)
+				}
+			}
+			body, _ = json.Marshal(mine)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)

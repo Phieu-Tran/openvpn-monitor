@@ -112,7 +112,7 @@ func (a *api) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/unstable", a.unstable)
 	mux.HandleFunc("GET /api/access", a.access)
 	mux.HandleFunc("GET /api/access.csv", a.accessCSV)
-	mux.HandleFunc("GET /api/dash-logins", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/admin/dash-logins", func(w http.ResponseWriter, r *http.Request) {
 		list, err := a.store.dashLogins(r.Context())
 		if check(w, r, err) {
 			writeJSON(w, map[string]any{"logins": list})
@@ -170,7 +170,7 @@ func (a *api) unstable(w http.ResponseWriter, r *http.Request) {
 	if err != nil || least < 2 {
 		least = 5
 	}
-	list, err := a.store.unstableUsers(r.Context(), time.Now().Add(-time.Duration(min(minutes, 7*24*60))*time.Minute), least, q.Get("server"))
+	list, err := a.store.unstableUsers(r.Context(), time.Now().Add(-time.Duration(min(minutes, 7*24*60))*time.Minute), least, q.Get("server"), who(r).scope())
 	if check(w, r, err) {
 		writeJSON(w, map[string]any{"minutes": minutes, "min": least, "users": list})
 	}
@@ -205,7 +205,8 @@ func (a *api) accessCSV(w http.ResponseWriter, r *http.Request) {
 		})
 }
 
-// filter reads the range, filters, sort order and page from the query string.
+// filter reads the range, filters, sort order and page from the query string, and what the
+// login may see.
 func (a *api) filter(w http.ResponseWriter, r *http.Request) (filter, bool) {
 	from, to, ok := parseRange(w, r, 7*24*time.Hour, a.store.retention)
 	q := r.URL.Query()
@@ -216,7 +217,7 @@ func (a *api) filter(w http.ResponseWriter, r *http.Request) (filter, bool) {
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	port, _ := strconv.Atoi(q.Get("port"))
 	xport, _ := strconv.Atoi(q.Get("xport"))
-	return filter{from: from, to: to, q: strings.TrimSpace(q.Get("q")), server: q.Get("server"), profile: q.Get("profile"), proto: q.Get("proto"),
+	return filter{scope: who(r).scope(), from: from, to: to, q: strings.TrimSpace(q.Get("q")), server: q.Get("server"), profile: q.Get("profile"), proto: q.Get("proto"),
 		country: q.Get("country"), cn: q.Get("cn"), kind: q.Get("kind"), plat: q.Get("plat"), alerts: q.Get("alerts") == "1", rate: a.alerts.Rate,
 		sort: q.Get("sort"), desc: q.Get("dir") != "asc", limit: min(limit, 500), offset: max(offset, 0),
 		port: max(port, 0), xport: max(xport, 0)}, ok
@@ -293,7 +294,7 @@ func (a *api) series(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	step, pts, err := a.store.series(r.Context(), from, to, r.URL.Query().Get("server"), 360)
+	step, pts, err := a.store.series(r.Context(), from, to, r.URL.Query().Get("server"), who(r).scope(), 360)
 	if check(w, r, err) {
 		writeJSON(w, map[string]any{"from": from, "to": to, "step": step.Seconds(), "points": pts})
 	}
@@ -304,7 +305,7 @@ func (a *api) heatmap(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cells, err := a.store.heatmap(r.Context(), from, to, r.URL.Query().Get("server"))
+	cells, err := a.store.heatmap(r.Context(), from, to, r.URL.Query().Get("server"), who(r).scope())
 	if check(w, r, err) {
 		writeJSON(w, map[string]any{"from": from, "to": to, "cells": cells})
 	}
@@ -313,6 +314,9 @@ func (a *api) heatmap(w http.ResponseWriter, r *http.Request) {
 func (a *api) facets(w http.ResponseWriter, r *http.Request) {
 	f, err := a.store.facets(r.Context())
 	if check(w, r, err) {
+		if sc := who(r).scope(); !sc.all { // the cached answer is everyone's: a copy with this login's clusters
+			f.Servers, f.Profiles = sc.part(0), sc.part(1)
+		}
 		writeJSON(w, f)
 	}
 }

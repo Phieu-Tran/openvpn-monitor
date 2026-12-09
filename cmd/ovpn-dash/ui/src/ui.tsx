@@ -161,6 +161,8 @@ export function DataTable<T>({ label, cols, rows, rowId, sort, onSort, descFirst
   descFirst: string[]; rowClass?: (r: T) => string; empty: string; stale?: boolean; onRow?: (r: T) => void; accent?: (r: T) => string;
 }) {
   const items = rows.map((r) => ({ id: rowId(r), r }));
+  // a table needs a row header: the CN, or the first column of a table without one
+  const header = cols.some((c) => c.id === "cn") ? "cn" : cols[0]?.id;
   return (
     <Table variant="secondary" className={`data-table ${onRow ? "clickable" : ""} ${stale ? "stale" : ""}`}>
       <Table.ScrollContainer>
@@ -173,7 +175,7 @@ export function DataTable<T>({ label, cols, rows, rowId, sort, onSort, descFirst
           }}>
           <Table.Header columns={cols}>
             {(c) => (
-              <Table.Column id={c.id} allowsSorting isRowHeader={c.id === "cn"} className={c.num ? "text-right" : ""}>
+              <Table.Column id={c.id} allowsSorting isRowHeader={c.id === header} className={c.num ? "text-right" : ""}>
                 {({ sortDirection }) => <Table.SortableColumnHeader sortDirection={sortDirection}>{c.label}</Table.SortableColumnHeader>}
               </Table.Column>
             )}
@@ -274,6 +276,8 @@ export const ICONS = {
   device: "M5 5h14v10H5zM2 19h20M10 15v4M14 15v4",
   log: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
   shield: "M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6zM12 8v4M12 16h.01",
+  mail: "M3 6h18v12H3zM3 7l9 6 9-6",
+  user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 20a8 8 0 0 1 16 0",
   key: "M7.5 19a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9M10.7 11.3 20 2M16 6l3 3M14 8l2 2",
 };
 export const Icon = ({ name, className = "size-5" }: { name: keyof typeof ICONS; className?: string }) => (

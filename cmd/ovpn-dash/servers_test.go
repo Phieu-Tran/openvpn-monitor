@@ -78,14 +78,14 @@ func TestTwoServers(t *testing.T) {
 	}
 
 	// Charts: both servers summed per poll, or one of them.
-	_, pts, err := s.series(ctx, at(-1), at(10), "", 360)
+	_, pts, err := s.series(ctx, at(-1), at(10), "", everything, 360)
 	if err != nil || len(pts) != 2 || pts[0].Online["all-dev"] != 3 || pts[0].Servers["a"] != 2 || pts[0].Servers["b"] != 1 || pts[0].Total != 2 {
 		t.Fatalf("series: %+v %v", pts, err)
 	}
-	if _, pts, _ := s.series(ctx, at(-1), at(10), "b", 360); len(pts) != 1 || pts[0].Online["all-dev"] != 1 {
+	if _, pts, _ := s.series(ctx, at(-1), at(10), "b", everything, 360); len(pts) != 1 || pts[0].Online["all-dev"] != 1 {
 		t.Fatalf("series b: %+v", pts)
 	}
-	if cells, _ := s.heatmap(ctx, at(-1), at(10), ""); len(cells) != 1 || cells[0].Max != 3 {
+	if cells, _ := s.heatmap(ctx, at(-1), at(10), "", everything); len(cells) != 1 || cells[0].Max != 3 {
 		t.Fatalf("heatmap: %+v", cells)
 	}
 }
@@ -124,7 +124,7 @@ func TestMigrateServers(t *testing.T) {
 	if len(got) != 1 || got[0].Server != "a" || got[0].Instance != "a/openvpn-udp-all-dev-v2" || !got[0].Open || !got[0].End.Equal(at(0)) {
 		t.Fatalf("sessions: %+v", got)
 	}
-	if _, pts, err := s.series(context.Background(), at(-5), at(5), "a", 360); err != nil || len(pts) != 2 || pts[0].Online["all-dev"] != 1 {
+	if _, pts, err := s.series(context.Background(), at(-5), at(5), "a", everything, 360); err != nil || len(pts) != 2 || pts[0].Online["all-dev"] != 1 {
 		t.Fatalf("samples: %+v %v", pts, err)
 	}
 	var idx int
@@ -151,7 +151,7 @@ func TestPollerMerge(t *testing.T) {
 	p := &poller{servers: agents, client: good.Client(), store: st, geo: newGeo("", "")}
 	p.poll()
 	w := httptest.NewRecorder()
-	p.serve(w, httptest.NewRequest("GET", "/api/sessions", nil))
+	p.serve(w, as(httptest.NewRequest("GET", "/api/sessions", nil), account{Role: roleAdmin}))
 	var live liveResp
 	if err := json.Unmarshal(w.Body.Bytes(), &live); err != nil || w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
@@ -160,7 +160,7 @@ func TestPollerMerge(t *testing.T) {
 		!strings.Contains(live.Servers[1].Error, "401") || len(live.Instances) != 1 || live.Instances[0].Server != "a" {
 		t.Fatalf("live: %s", w.Body)
 	}
-	if got := list(t, st, filter{from: time.Now().Add(-time.Hour), to: time.Now(), limit: 10}); len(got) != 1 || got[0].Server != "a" {
+	if got := list(t, st, filter{scope: everything, from: time.Now().Add(-time.Hour), to: time.Now(), limit: 10}); len(got) != 1 || got[0].Server != "a" {
 		t.Fatalf("history: %+v", got)
 	}
 	if m := metrics(p.status(), st.status()); !strings.Contains(m, `ovpn_dash_agent_up{server="a"} 1`) || !strings.Contains(m, `ovpn_dash_agent_up{server="b"} 0`) {
@@ -170,7 +170,7 @@ func TestPollerMerge(t *testing.T) {
 	good.Close() // now nobody answers: 502, a's last instances are kept for when one comes back
 	p.poll()
 	w = httptest.NewRecorder()
-	p.serve(w, httptest.NewRequest("GET", "/api/sessions", nil))
+	p.serve(w, as(httptest.NewRequest("GET", "/api/sessions", nil), account{Role: roleAdmin}))
 	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "a: agent unreachable") {
 		t.Fatalf("all down: %d %s", w.Code, w.Body)
 	}
@@ -223,7 +223,7 @@ func TestAccessLog(t *testing.T) {
 		Summary accessSummary `json:"summary"`
 	}) {
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		mux.ServeHTTP(w, as(httptest.NewRequest("GET", url, nil), account{Role: roleAdmin}))
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 			t.Fatalf("%s: %d %s", url, w.Code, w.Body)
 		}
@@ -245,13 +245,13 @@ func TestAccessLog(t *testing.T) {
 	}
 	// a user's details: per destination
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/access?cn=u1&dests=1", nil))
+	mux.ServeHTTP(w, as(httptest.NewRequest("GET", "/api/access?cn=u1&dests=1", nil), account{Role: roleAdmin}))
 	var d struct{ Destinations []accessDest }
 	if json.Unmarshal(w.Body.Bytes(), &d); len(d.Destinations) != 1 || d.Destinations[0].Connections != 12 || d.Destinations[0].Port != 445 {
 		t.Errorf("destinations: %s", w.Body)
 	}
 	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/access.csv", nil))
+	mux.ServeHTTP(w, as(httptest.NewRequest("GET", "/api/access.csv", nil), account{Role: roleAdmin}))
 	if body := w.Body.String(); !strings.Contains(body, ",u1,all-dev,a,10.8.0.2,192.0.2.10,445,tcp,12\r\n") {
 		t.Errorf("csv: %q", body)
 	}
@@ -341,12 +341,12 @@ func TestUndef(t *testing.T) {
 	p := &poller{servers: agents, client: agent.Client(), store: s, geo: newGeo("", "")}
 	p.poll()
 	w := httptest.NewRecorder()
-	p.serve(w, httptest.NewRequest("GET", "/api/sessions", nil))
+	p.serve(w, as(httptest.NewRequest("GET", "/api/sessions", nil), account{Role: roleAdmin}))
 	if !strings.Contains(w.Body.String(), `"cn":"UNDEF"`) {
 		t.Errorf("live hides the handshake in progress: %s", w.Body)
 	}
 	cns := map[string]record{}
-	for _, x := range list(t, s, filter{from: at(-60), to: time.Now().Add(time.Hour), limit: 100}) {
+	for _, x := range list(t, s, filter{scope: everything, from: at(-60), to: time.Now().Add(time.Hour), limit: 100}) {
 		cns[x.CN] = x
 	}
 	if u1, ok := cns["u1"]; !ok || u1.VPNIP != "10.8.0.2" || len(cns) != 2 { // u1, and the old scanner until the next prune
@@ -365,7 +365,7 @@ func TestUndef(t *testing.T) {
 	mux := http.NewServeMux()
 	(&api{store: s}).routes(mux)
 	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/probes?from="+at(-60).Format(time.RFC3339), nil))
+	mux.ServeHTTP(w, as(httptest.NewRequest("GET", "/api/probes?from="+at(-60).Format(time.RFC3339), nil), account{Role: roleAdmin}))
 	var got struct {
 		Probes  []probe
 		Summary probeSummary
@@ -375,7 +375,7 @@ func TestUndef(t *testing.T) {
 		t.Fatalf("UNDEF sessions %d; probes %s", n, w.Body)
 	}
 	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/probes.csv?q=198.51", nil))
+	mux.ServeHTTP(w, as(httptest.NewRequest("GET", "/api/probes.csv?q=198.51", nil), account{Role: roleAdmin}))
 	if body := w.Body.String(); !strings.Contains(body, ",198.51.100.9,0,US,a,all-dev,udp,,,\r\n") || strings.Count(body, "\n") != 2 {
 		t.Errorf("csv: %q", body)
 	}
@@ -433,7 +433,7 @@ func TestLoginsNameUndef(t *testing.T) {
 		t.Errorf("since %v, status %+v", asked, p.status())
 	}
 	got := map[string]record{}
-	for _, x := range list(t, s, filter{from: at(-60), to: time.Now().Add(time.Hour), limit: 100}) {
+	for _, x := range list(t, s, filter{scope: everything, from: at(-60), to: time.Now().Add(time.Hour), limit: 100}) {
 		got[x.CN] = x
 	}
 	my, bob := got["sale-alice"], got["sale-bob"]
@@ -552,7 +552,7 @@ func TestApplyFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := map[string]probe{}
-	if err := s.eachProbe(context.Background(), filter{from: at(-1), to: at(5), limit: 10}, func(p probe) error { got[p.RealIP] = p; return nil }); err != nil {
+	if err := s.eachProbe(context.Background(), filter{scope: everything, from: at(-1), to: at(5), limit: 10}, func(p probe) error { got[p.RealIP] = p; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 3 {
@@ -567,11 +567,11 @@ func TestApplyFailures(t *testing.T) {
 	if p := got["192.0.2.70"]; p.Kind != "cert" || p.CN != "sale-bob" || p.Reason != "certificate has expired" {
 		t.Errorf("certificate: %+v", p)
 	}
-	sum, err := s.probeSummary(context.Background(), filter{from: at(-1), to: at(5), kind: "cert"})
+	sum, err := s.probeSummary(context.Background(), filter{scope: everything, from: at(-1), to: at(5), kind: "cert"})
 	if err != nil || sum.Attempts != 1 {
 		t.Errorf("kind filter: %+v %v", sum, err)
 	}
-	if sum, _ := s.probeSummary(context.Background(), filter{from: at(-1), to: at(5)}); sum.Kinds["stalled"] != 1 || sum.Kinds["not-openvpn"] != 1 {
+	if sum, _ := s.probeSummary(context.Background(), filter{scope: everything, from: at(-1), to: at(5)}); sum.Kinds["stalled"] != 1 || sum.Kinds["not-openvpn"] != 1 {
 		t.Errorf("kinds: %+v", sum.Kinds)
 	}
 }
@@ -604,11 +604,11 @@ func TestUnstableUsers(t *testing.T) {
 		}
 	}
 	tx.Commit()
-	got, err := s.unstableUsers(context.Background(), now.Add(-time.Hour), 5, "")
+	got, err := s.unstableUsers(context.Background(), now.Add(-time.Hour), 5, "", everything)
 	if err != nil || len(got) != 1 || got[0].CN != "sale-alice" || got[0].Sessions != 6 || got[0].AvgSecs != 20 || got[0].IPs != 1 {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if got, _ := s.unstableUsers(context.Background(), now.Add(-time.Hour), 5, "b"); len(got) != 0 {
+	if got, _ := s.unstableUsers(context.Background(), now.Add(-time.Hour), 5, "b", everything); len(got) != 0 {
 		t.Errorf("server b: %+v", got)
 	}
 }

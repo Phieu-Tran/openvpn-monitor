@@ -75,7 +75,10 @@ func TestAuth(t *testing.T) {
 	if w := do("GET", "/api/sessions", "", c); w.Code != 401 {
 		t.Fatalf("removed user: %d", w.Code)
 	}
-	if a.lookup("binh") == "" || a.lookup("an") != "" {
+	if _, ok := a.find("binh"); !ok {
 		t.Fatal("remove touched the wrong user")
+	}
+	if _, ok := a.find("an"); ok {
+		t.Fatal("an not removed")
 	}
 }

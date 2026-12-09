@@ -1,5 +1,5 @@
 # One Dockerfile for all binaries:
-#   docker build --build-arg APP=ovpn-agent --build-arg VERSION=0.1.13 -t vihat/ovpn-agent:0.1.13 .
+#   docker build --build-arg APP=ovpn-agent --build-arg VERSION=0.1.14 -t vihat/ovpn-agent:0.1.14 .
 
 # The dashboard page (React + HeroUI), embedded into ovpn-dash by go:embed.
 # Static files are the same on every platform, so build them on the build machine's.

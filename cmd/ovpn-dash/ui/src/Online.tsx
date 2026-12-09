@@ -62,8 +62,9 @@ function UnstableUsers({ server, multi, profiles, onUser }: { server: string; mu
   );
 }
 
-export function Online({ live, error, alertRate, profiles, server, multi, onSession, onUser }: {
-  live?: Live; error: string; alertRate: number; profiles: string[]; server: string; multi: boolean; onSession: (s: LiveRow) => void;
+// traffic: the charts have it per server only, so a login that sees some clusters gets none.
+export function Online({ live, error, alertRate, profiles, server, multi, traffic, onSession, onUser }: {
+  live?: Live; error: string; alertRate: number; profiles: string[]; server: string; multi: boolean; traffic: boolean; onSession: (s: LiveRow) => void;
   onUser: (cn: string) => void;
 }) {
   const [saved, setRange] = usePref<Preset>("range", "24h");
@@ -173,7 +174,7 @@ export function Online({ live, error, alertRate, profiles, server, multi, onSess
           sub={live && (down.length ? <span className="text-danger" title={down.map(instName).join("\n")}>down: {down.map(instName).join(", ")}</span> : "all up")} />
         <Kpi label="Throughput now" icon="speed" value={live ? rate(sum(all, (s) => s.rate_rx + s.rate_tx)) : undefined}
           sub={live && `↑ ${rate(sum(all, (s) => s.rate_rx))} · ↓ ${rate(sum(all, (s) => s.rate_tx))}`}>
-          <Sparkline values={points.map((p) => p.rx + p.tx)} />
+          {traffic && <Sparkline values={points.map((p) => p.rx + p.tx)} />}
         </Kpi>
         <Kpi label={`Peak, last ${range}`} icon="peak" value={series.loading ? undefined : peak?.n ?? "–"} sub={peak && `sessions at ${F.dmhm.format(peak.t)}`} />
         <Kpi label="Alerts now" icon="alert" tone={nAlerts > 0 ? "danger" : "success"} value={live ? nAlerts : undefined}
@@ -227,7 +228,7 @@ export function Online({ live, error, alertRate, profiles, server, multi, onSess
       })}
 
       <Panel title="Activity" actions={<Segmented label="Chart range" value={range} options={CHART_PRESETS} onChange={(v) => setRange(v as Preset)} />}>
-        <div className="grid gap-6 xl:grid-cols-2">
+        <div className={`grid gap-6 ${traffic ? "xl:grid-cols-2" : ""}`}>
           <figure className="min-w-0">
             <figcaption className="mb-2 flex flex-wrap items-center gap-x-4 text-sm text-muted">
               Online sessions by {byServer ? "server" : "profile"}
@@ -238,7 +239,7 @@ export function Online({ live, error, alertRate, profiles, server, multi, onSess
               series={bands.length ? bands.map((b) => ({ name: b.name, color: b.color })) : [{ name: "Online", color: "var(--s1)" }]}
               fmt={(v) => String(Math.round(v))} />
           </figure>
-          <figure className="min-w-0">
+          {traffic && <figure className="min-w-0">
             <figcaption className="mb-2 flex flex-wrap items-center gap-x-4 text-sm text-muted">
               Throughput
               <Legend items={[{ name: "↑ from clients", color: "var(--s1)" }, { name: "↓ to clients", color: "var(--s2)" }]} />
@@ -247,7 +248,7 @@ export function Online({ live, error, alertRate, profiles, server, multi, onSess
               points={points.map((p) => ({ t: p.t, v: [p.rx, p.tx] }))}
               series={[{ name: "↑ from clients", color: "var(--s1)" }, { name: "↓ to clients", color: "var(--s2)" }]}
               fmt={(v) => rate(v).replace(/\.0+ /, " ")} />
-          </figure>
+          </figure>}
         </div>
       </Panel>
 

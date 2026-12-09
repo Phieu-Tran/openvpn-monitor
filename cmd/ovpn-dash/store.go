@@ -165,6 +165,18 @@ CREATE TABLE IF NOT EXISTS dash_logins (
   ok   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS dash_logins_t ON dash_logins (t);
+-- what admins set on the page (each cluster's Create VPN API)
+CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+-- VPNs asked for on the Create VPN page, kept as long as the history
+CREATE TABLE IF NOT EXISTS vpn_issues (
+  t       INTEGER NOT NULL, -- unix seconds
+  user    TEXT    NOT NULL, -- the dashboard login
+  cluster TEXT    NOT NULL, -- server/profile
+  email   TEXT    NOT NULL,
+  ok      INTEGER NOT NULL,
+  detail  TEXT    NOT NULL  -- the API's HTTP status, or why it was not called
+);
+CREATE INDEX IF NOT EXISTS vpn_issues_t ON vpn_issues (t);
 ` + samplesSchema
 
 // samplesSchema: one row per server and minute; the servers of one poll share t.
@@ -581,7 +593,7 @@ func (s *store) prune(now time.Time) {
 func (s *store) delete(before int64) (int64, error) {
 	var n int64
 	for _, q := range []string{"DELETE FROM sessions WHERE open = 0 AND ended < ?", "DELETE FROM samples WHERE t < ?", "DELETE FROM flows WHERE t < ?",
-		"DELETE FROM probes WHERE ended < ?", "DELETE FROM dash_logins WHERE t < ?"} {
+		"DELETE FROM probes WHERE ended < ?", "DELETE FROM dash_logins WHERE t < ?", "DELETE FROM vpn_issues WHERE t < ?"} {
 		res, err := s.db.Exec(q, before)
 		if err != nil {
 			return n, err

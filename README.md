@@ -68,23 +68,23 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 On any machine with Docker (Git Bash on Windows works):
 
 ```sh
-scripts/release.sh 0.1.13
+scripts/release.sh 0.1.14
 ```
 
 Result in `dist/`:
 
 ```text
-ovpn-agent-0.1.13.image.tar.gz    image vihat/ovpn-agent:0.1.13 (~3 MB)
+ovpn-agent-0.1.14.image.tar.gz    image vihat/ovpn-agent:0.1.14 (~3 MB)
 ovpn-agent/                      docker-compose.yml + .env + data/ -> OpenVPN host
-ovpn-dash-0.1.13.image.tar.gz     image vihat/ovpn-dash:0.1.13 (~10 MB)
+ovpn-dash-0.1.14.image.tar.gz     image vihat/ovpn-dash:0.1.14 (~10 MB)
 ovpn-dash/                       docker-compose.yml + .env + data/ -> monitor host
 SHA256SUMS
 ```
 
 Builds are reproducible (same source + version = same binaries). Node is only needed inside Docker.
 
-With GitHub instead: push the repo, then `git tag v0.1.13 && git push --tags`. The workflow
-publishes `ghcr.io/<owner>/ovpn-agent:0.1.13` and `ghcr.io/<owner>/ovpn-dash:0.1.13`; on the hosts,
+With GitHub instead: push the repo, then `git tag v0.1.14 && git push --tags`. The workflow
+publishes `ghcr.io/<owner>/ovpn-agent:0.1.14` and `ghcr.io/<owner>/ovpn-dash:0.1.14`; on the hosts,
 set that name on the `image:` line and use `docker compose pull` instead of `docker load`.
 
 ## Lab
@@ -153,7 +153,7 @@ variable per OpenVPN profile. `scripts/release.sh` puts both files into `dist/`.
 ### 1. Monitor host (dash), first
 
 ```sh
-docker load -i /tmp/ovpn-dash-0.1.13.image.tar.gz && rm /tmp/ovpn-dash-0.1.13.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.14.image.tar.gz && rm /tmp/ovpn-dash-0.1.14.image.tar.gz
 ss -ltn | grep ':9178 '                 # nothing: port is free
 cd /opt/ovpn-dash
 grep OVPN_AGENT .env                    # http://<vpn-host>:9177, or name=url,name=url (see "Several OpenVPN hosts")
@@ -185,28 +185,70 @@ then add a login user (below). The page asks for a login, then shows "agent unre
 ### Login
 
 The dash always asks for a login (user + password, a session cookie for 7 days). With no
-user nobody gets in, so add one right after installing or upgrading (users, password changes
-and removals apply at once, no restart):
+login nobody gets in, so add the first admin right after installing or upgrading:
 
 ```sh
-docker compose exec dash /app -passwd admin   # asks the password (shown while typed); empty = remove the user
+docker compose exec dash /app -passwd admin   # asks the password (shown while typed); empty = remove the login
 ```
 
-`data/users` holds one `name:salt:hash` line per user (PBKDF2-SHA256). No file, an empty file
-or a deleted file all mean nobody can log in: a mistake locks the page, it never opens it.
-The page asks for a login whenever `/api/*` answers 401; `/healthz` and `/metrics` (counts
-per server and profile only, no user name or IP) stay open for Docker and Prometheus. Failed
-logins are slowed to one per second. Every attempt (time, user, IP, result) is kept in the
-history database as long as the history and shown in the "Dashboard logins" view; also in the
-container log (`docker compose logs dash | grep login:`). The IP is Nginx's `X-Real-IP` header
+There are two roles:
+
+- **admin**: sees every cluster, manages the logins ("Accounts" view) and the Create VPN APIs,
+  and sees the "Dashboard logins" view.
+- **user**: sees only the clusters an admin ticked for it. A cluster is one profile on one
+  server (`hn/sales`). Everything the dash serves a user is cut down to those: online
+  sessions, history, users, access log, "Not authenticated", charts, CSV exports, search. It
+  creates VPNs in those clusters only. A user with no cluster sees nothing. The charts keep traffic per server, not per profile, so a
+  user gets the session charts without the throughput one.
+
+Admins add logins on the Accounts page: name, password, role and, for a user, its clusters.
+Every login changes its own password there ("My login"). `-passwd <name>` on the host adds
+an admin, or sets the password of an existing login (its role and clusters stay): the way back
+in when no admin can log in. The last admin cannot be deleted or made a user on the page.
+Changes apply at once, no restart; a new password or a deleted login ends that login's sessions.
+
+`data/users` holds one line per login: `name:salt:hash` for an admin (PBKDF2-SHA256, the
+format of 0.1.13, whose users are therefore admins) and `name:salt:hash:["server/profile",...]`
+for a user. No file, an empty file or a deleted file all mean nobody can log in: a mistake
+locks the page, it never opens it. The page asks for a login whenever `/api/*` answers 401;
+`/healthz` and `/metrics` (counts per server and profile only, no user name or IP) stay open
+for Docker and Prometheus. Failed logins are slowed to one per second. Every attempt (time,
+user, IP, result) is kept in the history database as long as the history and shown to admins
+in the "Dashboard logins" view; also in the container log, with every change of a login
+(`docker compose logs dash | grep -E 'login:|users:'`). The IP is Nginx's `X-Real-IP` header
 when set (`proxy_set_header X-Real-IP $remote_addr;`), else 127.0.0.1. Restarting the dash logs
 everyone out. Behind Nginx with TLS add `proxy_set_header X-Forwarded-Proto $scheme;` so the
 cookie is marked Secure. Nginx basic auth is no longer needed; keep `allow <lan>; deny all;`.
 
+### Create VPN
+
+The "Create VPN" view asks the service that issues VPNs (on the VPN host) for one. A login
+picks a cluster, types an email, and the dash sends that cluster's API
+
+```sh
+curl -X POST http://<vpn-host>:8089/api/vpn/issue -H 'Content-Type: application/json' -d '{"email":"<the address typed>"}'
+```
+
+- **One API per cluster** (a profile on a server, like `hn/sales`). An admin pastes
+  each cluster's address in the list at the top of that view (kept in the history database,
+  changed there any time). A cluster left empty has no API: asking there fails, nothing else.
+- **Who may create where**: a login creates VPNs in the clusters it may see (Accounts), an
+  admin in all of them.
+- **Why a request failed is said to everyone**: "no API set for this cluster", the API's
+  HTTP status (`500 Internal Server Error`), or "no answer from the API". **The addresses are
+  for admins only**, as is the text an API answered. The dash host makes the call, so it needs
+  a route to the addresses and the browser does not.
+- **A minute between two VPNs of one cluster**: after a VPN is created in a cluster, the next
+  one there has to wait a minute (the button counts it down), whoever asks. Other clusters
+  are not held up. A request that failed starts no wait. A 2xx answer counts as created.
+- Every request (time, cluster, email, login, result) is listed below the form, an admin's
+  list holding everyone's and a user's its own, and is kept as long as the history; also in
+  the container log (`grep vpn:`). The text an API answered is not kept.
+
 ### 2. OpenVPN host (agent + iptables)
 
 ```sh
-docker load -i /tmp/ovpn-agent-0.1.13.image.tar.gz && rm /tmp/ovpn-agent-0.1.13.image.tar.gz
+docker load -i /tmp/ovpn-agent-0.1.14.image.tar.gz && rm /tmp/ovpn-agent-0.1.14.image.tar.gz
 ls -ldn <profile-dir>/data/run          # drwx------ 0 0: hence user "0:0" (no capabilities)
 cd /opt/ovpn-agent
 cat .env                                # OVPN_LISTEN=<vpn-host>:9177, one OVPN_RUN_* per profile
@@ -410,8 +452,8 @@ ls -ldn data/run && ls -ln data/run/           # drwx------ 0 0; mgmt-{udp,tcp}.
 # connect test1 to UDP and test2 to TCP from a laptop/phone
 
 # 3. On <VM>: the release folders from dist/ (both on the VM)
-docker load -i /tmp/ovpn-agent-0.1.13.image.tar.gz
-docker load -i /tmp/ovpn-dash-0.1.13.image.tar.gz
+docker load -i /tmp/ovpn-agent-0.1.14.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.14.image.tar.gz
 cd /opt/ovpn-agent
 vi docker-compose.yml   # keep one volume line: ${OVPN_RUN_TEST}:/srv/ovpn/test:ro
 printf 'OVPN_LISTEN=<VM>:9177\nOVPN_RUN_TEST=/srv/openvpn-test/data/run\n' > .env
@@ -430,7 +472,7 @@ Checks on `<VM>`:
 - `cat /srv/openvpn-test/data/state/status-udp.log`: same CN, real address, connected since.
 - Restart one OpenVPN container: the agent shows it down at most one cycle, then up again.
 - Raw capture for the parser tests (save under `internal/mgmt/testdata/`, CNs and IPs masked):
-  `docker run --rm --network none --user 0:0 -v /srv/openvpn-test/data/run:/s:ro vihat/ovpn-agent:0.1.13 -dump /s/mgmt-udp.sock`
+  `docker run --rm --network none --user 0:0 -v /srv/openvpn-test/data/run:/s:ro vihat/ovpn-agent:0.1.14 -dump /s/mgmt-udp.sock`
 
 Cleanup: `docker compose down` in `/opt/ovpn-agent`, `/opt/ovpn-dash` and `/srv/openvpn-test`.
 

@@ -1,6 +1,7 @@
 import { Alert, Button, Meter, Toast } from "@heroui/react";
 import { useEffect, useState } from "react";
 import { AccessLog } from "./Access";
+import { Accounts } from "./Accounts";
 import { QuickSearch, SessionDrawer, UserDrawer } from "./Drawers";
 import { Sessions, UserList } from "./History";
 import type { Filters } from "./History";
@@ -9,8 +10,9 @@ import { DashLogins } from "./DashLogins";
 import { Online } from "./Online";
 import { ProbeLog } from "./Probes";
 import { F, PRESETS, UNDEF, bytes, rate, useHash, useJSON, usePref } from "./lib";
-import type { Facets, Live, LiveRow, Preset, Status } from "./lib";
+import type { Facets, Live, LiveRow, Me, Preset, Status } from "./lib";
 import { Icon, ServerSwitch } from "./ui";
+import { CreateVPN } from "./Vpn";
 
 const VIEWS = [
   { id: "online", label: "Online", icon: "online" },
@@ -18,7 +20,9 @@ const VIEWS = [
   { id: "users", label: "Users", icon: "users" },
   { id: "access", label: "Access log", icon: "log" },
   { id: "probes", label: "Not authenticated", icon: "shield" },
-  { id: "logins", label: "Dashboard logins", icon: "key" },
+  { id: "vpn", label: "Create VPN", icon: "mail" },
+  { id: "logins", label: "Dashboard logins", icon: "key", admin: true },
+  { id: "account", label: "Accounts", icon: "user" },
 ] as const;
 
 type Theme = "system" | "light" | "dark";
@@ -50,9 +54,12 @@ const Banner = ({ tone, children }: { tone: "danger" | "warning"; children: stri
   </Alert>
 );
 
-export function App({ me }: { me: string }) {
+export function App({ me }: { me: Me }) {
   const { path, query } = useHash();
-  const view = path === "history" || path === "users" || path === "access" || path === "probes" || path === "logins" ? path : "online";
+  const admin = me.role === "admin";
+  // a user gets no admin view; the dash would refuse it anyway
+  const views = VIEWS.filter((v) => admin || !("admin" in v)).map((v) => (v.id === "account" && !admin ? { ...v, label: "My login" } : v));
+  const view = views.find((v) => v.id === path)?.id ?? "online";
   const [theme, setTheme] = useTheme();
   const [narrow, setNarrow] = usePref("nav.narrow", false);
 
@@ -107,6 +114,7 @@ export function App({ me }: { me: string }) {
   const st = status.data?.store;
   const alertRate = status.data?.alerts.rate ?? 0;
   const banners: { tone: "danger" | "warning"; text: string }[] = [];
+  if (!admin && !me.allow?.length) banners.push({ tone: "warning", text: "This login may not see any VPN cluster yet: an admin ticks them on the Accounts page." });
   if (st && st.write_errors > 0) banners.push({ tone: "danger", text: `History is not being saved (${st.write_errors} write errors): check the data/ folder ownership (uid 65532) and free disk space on the dash host.` });
   if (status.error) banners.push({ tone: "danger", text: `The dashboard server does not answer: ${status.error}` });
   if (!live.error && view === "online") {
@@ -118,7 +126,7 @@ export function App({ me }: { me: string }) {
   const agentText = live.error ? (live.error.includes("401") && !multi ? "Agent: bad token" : multi ? "Agents unreachable" : "Agent unreachable")
     : !live.data ? "Connecting…" : down.length ? `${down.length} of ${live.data.servers.length} agents down` : "Live";
   const chip = live.error ? "bg-danger-soft text-danger" : !live.data ? "bg-default text-muted" : down.length ? "bg-warning-soft text-warning" : "bg-success-soft text-success";
-  const nav = VIEWS.map((v) => (
+  const nav = views.map((v) => (
     <a key={v.id} href={`#${v.id}`} aria-current={view === v.id ? "page" : undefined} title={v.label}
       className={`relative flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium whitespace-nowrap transition-colors ${view === v.id ? "bg-accent-soft text-accent-soft-foreground" : "text-muted hover:bg-default hover:text-foreground"}`}>
       <Icon name={v.icon} /><span className={narrow ? "md:hidden" : ""}>{v.label}</span>
@@ -160,7 +168,7 @@ export function App({ me }: { me: string }) {
 
       <div className="flex min-w-0 grow flex-col">
         <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-border bg-surface/85 px-4 py-2.5 backdrop-blur">
-          <h1 className="text-lg font-semibold">{VIEWS.find((v) => v.id === view)!.label}</h1>
+          <h1 className="text-lg font-semibold">{views.find((v) => v.id === view)!.label}</h1>
           {/* looks like a search box, opens the Ctrl+K search */}
           <button type="button" onClick={() => setFinding(true)}
             className="mx-auto flex h-9 w-full max-w-sm cursor-pointer items-center gap-2 rounded-xl border border-border bg-default px-3 text-sm text-muted transition-colors hover:text-foreground">
@@ -176,9 +184,11 @@ export function App({ me }: { me: string }) {
           <Button isIconOnly size="sm" variant="ghost" aria-label={`Theme: ${theme}. Switch to ${NEXT_THEME[theme]}`} onPress={() => setTheme(NEXT_THEME[theme])}>
             <Icon name={THEME_ICON[theme]} />
           </Button>
-          <Button size="sm" variant="ghost" aria-label={`Log out ${me}`} onPress={logout}>
-            <span className="max-w-32 truncate max-sm:hidden">{me}</span>Log out
-          </Button>
+          <a href="#account" title={`${me.user} (${me.role}): role, clusters, password`}
+            className="flex min-w-0 shrink items-center gap-1.5 text-sm text-muted transition-colors hover:text-foreground max-sm:hidden">
+            <Icon name="user" className="size-4" /><span className="max-w-32 truncate">{me.user}</span>
+          </a>
+          <Button size="sm" variant="ghost" aria-label={`Log out ${me.user}`} onPress={logout}>Log out</Button>
         </header>
         <nav aria-label="Views" className="flex gap-1 overflow-x-auto border-b border-border bg-surface px-3 py-1.5 md:hidden">{nav}</nav>
         {multi && (
@@ -192,10 +202,12 @@ export function App({ me }: { me: string }) {
 
         <main className="mx-auto grid w-full max-w-[1600px] min-w-0 content-start gap-4 p-4">
           {banners.map((b) => <Banner key={b.text} tone={b.tone}>{b.text}</Banner>)}
-          {view === "online" && <Online live={live.data} error={live.error} alertRate={alertRate} profiles={profiles} server={server} multi={multi} onSession={setSession} onUser={openUser} />}
+          {view === "online" && <Online live={live.data} error={live.error} alertRate={alertRate} profiles={profiles} server={server} multi={multi} traffic={admin} onSession={setSession} onUser={openUser} />}
           {view === "history" && <Sessions {...props} />}
           {view === "users" && <UserList {...props} />}
           {view === "logins" && <DashLogins />}
+          {view === "vpn" && <CreateVPN me={me} profiles={profiles} />}
+          {view === "account" && <Accounts me={me} live={live.data} profiles={profiles} />}
           {view === "probes" && <ProbeLog server={server} multi={multi} profiles={profiles} agents={status.data?.agents ?? []} />}
           {view === "access" && <AccessLog server={server} multi={multi} profiles={profiles} agents={status.data?.agents ?? []}
             linked={path === "access" ? linked : null} onUser={openUser} />}

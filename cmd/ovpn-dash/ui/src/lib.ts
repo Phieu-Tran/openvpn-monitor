@@ -85,6 +85,10 @@ export interface Status {
   };
 }
 
+// Who is logged in. An admin sees every cluster and manages logins and settings; a user sees
+// only the clusters ("server/profile") in allow: the dash serves it nothing else.
+export interface Me { user: string; role: "admin" | "user" | ""; allow: string[] | null; users: boolean }
+
 // ---------- time ranges: a preset means "the last N, up to now"; dates mean whole days
 
 export const PRESETS = {
@@ -180,6 +184,15 @@ export async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> 
   const j = (r.headers.get("Content-Type") ?? "").includes("json") ? await r.json() : null;
   if (r.status === 401 && j?.error === "login required") location.reload(); // session ended: back to the login form
   if (!r.ok || !j) throw new Error(j?.error || `HTTP ${r.status} ${r.statusText}`.trim());
+  return j as T;
+}
+
+// postJSON sends a change; an answer with "error" becomes the thrown message.
+export async function postJSON<T = unknown>(url: string, body: unknown): Promise<T> {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => null);
+  if (r.status === 401 && j?.error === "login required") location.reload();
+  if (!r.ok) throw new Error(j?.error || `HTTP ${r.status} ${r.statusText}`.trim());
   return j as T;
 }
 

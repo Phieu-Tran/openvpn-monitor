@@ -41,7 +41,7 @@ func open(t *testing.T, dir string, retention time.Duration, max int64) *store {
 	return s
 }
 
-var all = filter{from: at(-60), to: at(600), limit: 100, desc: true}
+var all = filter{scope: everything, from: at(-60), to: at(600), limit: 100, desc: true}
 
 func list(t *testing.T, s *store, f filter) []record {
 	t.Helper()
@@ -157,14 +157,14 @@ func TestStoreTracksSessions(t *testing.T) {
 	}
 
 	// Series: one sample per minute; downsampling keeps the peak.
-	_, pts, err := s.series(ctx, at(-1), at(10), "", 360)
+	_, pts, err := s.series(ctx, at(-1), at(10), "", everything, 360)
 	if err != nil || len(pts) != 4 || pts[0].Online["all-dev"] != 2 || pts[2].Up != 0 {
 		t.Fatalf("series: %+v %v", pts, err)
 	}
-	if step, pts, _ := s.series(ctx, at(-1), at(10), "a", 2); step != 5*time.Minute || pts[0].Online["all-dev"] != 2 {
+	if step, pts, _ := s.series(ctx, at(-1), at(10), "a", everything, 2); step != 5*time.Minute || pts[0].Online["all-dev"] != 2 {
 		t.Fatalf("downsampled: step=%v %+v", step, pts)
 	}
-	cells, err := s.heatmap(ctx, at(-1), at(10), "")
+	cells, err := s.heatmap(ctx, at(-1), at(10), "", everything)
 	vn := at(0).In(vnZone)
 	if err != nil || len(cells) != 1 || cells[0].Hour != vn.Hour() || cells[0].Day != int(vn.Weekday()) || cells[0].Max != 2 {
 		t.Fatalf("heatmap: %+v %v", cells, err)
@@ -296,7 +296,7 @@ func TestAPI(t *testing.T) {
 	(&api{store: s, alerts: alertConfig{Rate: 5}}).routes(mux)
 	get := func(url string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		mux.ServeHTTP(w, as(httptest.NewRequest("GET", url, nil), account{Role: roleAdmin}))
 		return w
 	}
 	for _, url := range []string{"/api/history?sort=traffic&dir=asc&alerts=1", "/api/users", "/api/series", "/api/heatmap", "/api/facets",
@@ -379,7 +379,7 @@ func TestStoreDevice(t *testing.T) {
 	if len(got) != 2 || got[1].CN != "u1" || got[1].Device != win || got[0].Device != (mgmt.Device{}) {
 		t.Fatalf("sessions: %+v", got)
 	}
-	d, err := s.userDetail(context.Background(), filter{from: at(-60), to: at(600), cn: "u1"})
+	d, err := s.userDetail(context.Background(), filter{scope: everything, from: at(-60), to: at(600), cn: "u1"})
 	if err != nil || len(d.Devices) != 1 || d.Devices[0].Device != win || d.Devices[0].Sessions != 1 {
 		t.Fatalf("detail devices: %+v %v", d.Devices, err)
 	}
