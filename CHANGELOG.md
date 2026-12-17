@@ -5,9 +5,15 @@ Up to 0.1.14 a version applied to both images. From 0.1.15 each image, `ovpn-age
 `dash-vX.Y.Z`, `agent-vX.Y.Z`). Upgrade: load the new image, change the version on the
 `image:` line of that host's `docker-compose.yml`, `docker compose up -d` (see README, Upgrade).
 
-## dash 0.1.15 - 2026-12-17
+## dash 0.1.16 - 2026-12-17
 
 Dash only: the agent stays 0.1.14 (no new agent image). Nothing to do on upgrade.
+dash 0.1.15 was tagged but never published: CI stopped on Go vulnerabilities, fixed here.
+
+### Security
+
+- Built with Go 1.26.12: fixes three net/http vulnerabilities of Go 1.26.11
+  (GO-2026-7049, GO-2026-7051 and one more found by govulncheck).
 
 ### Changed
 

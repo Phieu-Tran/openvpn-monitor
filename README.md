@@ -68,7 +68,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 On any machine with Docker (Git Bash on Windows works):
 
 ```sh
-scripts/release.sh 0.1.15 dash      # only the dash changed; "agent" for the agent, nothing for both
+scripts/release.sh 0.1.16 dash      # only the dash changed; "agent" for the agent, nothing for both
 ```
 
 Result in `dist/` (for both):
@@ -86,8 +86,8 @@ changed. The dash shows both versions in its footer.
 
 Builds are reproducible (same source + version = same binaries). Node is only needed inside Docker.
 
-With GitHub instead: push the repo, then tag it: `git tag dash-v0.1.15 && git push --tags`
-publishes only `ghcr.io/<owner>/ovpn-dash:0.1.15` (`agent-vX.Y.Z` only the agent, `vX.Y.Z`
+With GitHub instead: push the repo, then tag it: `git tag dash-v0.1.16 && git push --tags`
+publishes only `ghcr.io/<owner>/ovpn-dash:0.1.16` (`agent-vX.Y.Z` only the agent, `vX.Y.Z`
 both). On the hosts, set that name on the `image:` line and use `docker compose pull` instead
 of `docker load`.
 
@@ -157,7 +157,7 @@ variable per OpenVPN profile. `scripts/release.sh` puts both files into `dist/`.
 ### 1. Monitor host (dash), first
 
 ```sh
-docker load -i /tmp/ovpn-dash-0.1.15.image.tar.gz && rm /tmp/ovpn-dash-0.1.15.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.16.image.tar.gz && rm /tmp/ovpn-dash-0.1.16.image.tar.gz
 ss -ltn | grep ':9178 '                 # nothing: port is free
 cd /opt/ovpn-dash
 grep OVPN_AGENT .env                    # http://<vpn-host>:9177, or name=url,name=url (see "Several OpenVPN hosts")
@@ -456,7 +456,7 @@ ls -ldn data/run && ls -ln data/run/           # drwx------ 0 0; mgmt-{udp,tcp}.
 
 # 3. On <VM>: the release folders from dist/ (both on the VM)
 docker load -i /tmp/ovpn-agent-0.1.14.image.tar.gz
-docker load -i /tmp/ovpn-dash-0.1.15.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.16.image.tar.gz
 cd /opt/ovpn-agent
 vi docker-compose.yml   # keep one volume line: ${OVPN_RUN_TEST}:/srv/ovpn/test:ro
 printf 'OVPN_LISTEN=<VM>:9177\nOVPN_RUN_TEST=/srv/openvpn-test/data/run\n' > .env
