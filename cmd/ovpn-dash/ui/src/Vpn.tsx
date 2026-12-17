@@ -2,18 +2,18 @@
 // cluster's API to issue a VPN for it (POST {"email": ...}, sent by the dash, not by this
 // browser). A login creates in the clusters it may see, and is told why a request failed (no
 // API set, the API's status). Admins set each cluster's API here; its address and the text it
-// answered are theirs only. After a VPN is created in a cluster, the next there waits a minute.
-import { Alert, Button, Input, Label, TextField } from "@heroui/react";
-import { useEffect, useState } from "react";
+// answered are theirs only. Each press of Create sends one request; there is no wait.
+import { Alert, Button, Card, Disclosure, Input, Label, TextField } from "@heroui/react";
+import { useState } from "react";
 import { F, postJSON, useJSON, usePref } from "./lib";
 import type { Me } from "./lib";
 import { Badge, DataTable, Panel, ProfileTag, ServerTag } from "./ui";
 import type { Col, Sort } from "./ui";
 
 interface Issue { id: number; t: string; user: string; cluster: string; email: string; ok: boolean; detail: string }
-interface Cluster { cluster: string; wait: number; set: boolean; url?: string } // set: has an API; url: admins only
-interface State { clusters: Cluster[]; every: number; issues: Issue[] }
-interface Result { ok: boolean; wait: number; status: string; response?: string } // response: admins only
+interface Cluster { cluster: string; set: boolean; url?: string } // set: has an API; url: admins only
+interface State { clusters: Cluster[]; issues: Issue[] }
+interface Result { ok: boolean; status: string; response?: string } // response: admins only
 
 const split = (c: string) => { const i = c.indexOf("/"); return [c.slice(0, i), c.slice(i + 1)] as const; };
 
@@ -61,14 +61,8 @@ export function CreateVPN({ me, profiles }: { me: Me; profiles: string[] }) {
   const clusters = s.data?.clusters ?? [];
 
   const [saved, setCluster] = usePref("vpn.cluster", "");
+  const [apisOpen, setApisOpen] = usePref("vpn.apis", false); // the API list, folded by default
   const picked = clusters.find((c) => c.cluster === saved) ?? (clusters.length === 1 ? clusters[0] : undefined);
-
-  // once a minute per cluster: the dash says how long to wait, the button counts it down
-  const [at, setAt] = useState(Date.now());
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => { setAt(Date.now()); setNow(Date.now()); }, [s.data]);
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
-  const wait = picked ? Math.max(0, Math.ceil(picked.wait - (now - at) / 1000)) : 0;
 
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
@@ -102,22 +96,38 @@ export function CreateVPN({ me, profiles }: { me: Me; profiles: string[] }) {
   return (
     <div className="grid min-w-0 gap-4">
       {admin && (
-        <Panel title="API of each cluster" actions={<span className="text-xs text-muted">admins only · users never see an address</span>}>
-          <div className="grid gap-2">
-            <ul className={s.loading ? "stale" : ""}>
-              {clusters.map((c) => <ApiRow key={c.cluster} c={c} profiles={profiles} onSaved={() => setRev((n) => n + 1)} />)}
-              {s.data && !clusters.length && <li className="py-4 text-center text-sm text-muted">No cluster known yet: none of the agents has answered.</li>}
-            </ul>
-            <p className="text-xs text-muted">
-              The dash host calls a cluster's address: <code className="mono">POST</code>, <code className="mono">Content-Type: application/json</code>,
-              body <code className="mono">{'{"email":"<the address typed below>"}'}</code>, so it has to be reachable from the dash host.
-              A login creates VPNs in the clusters it may see (Accounts). A cluster left empty cannot create: asking there fails with "no API set".
-            </p>
-          </div>
-        </Panel>
+        <Card className="min-w-0 py-0">
+          <Disclosure isExpanded={apisOpen} onExpandedChange={setApisOpen}>
+            <Disclosure.Heading>
+              <Disclosure.Trigger className="flex w-full cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 py-4 text-left">
+                <span className="text-sm font-semibold">API of each cluster</span>
+                <span className={`num rounded-full px-2 py-0.5 text-xs font-medium ${clusters.some((c) => !c.set) ? "bg-warning-soft text-warning" : "bg-success-soft text-success"}`}>
+                  {clusters.filter((c) => c.set).length} of {clusters.length} set
+                </span>
+                <span className="ml-auto flex items-center gap-3 text-xs text-muted">
+                  <span className="max-sm:hidden">admins only · users never see an address</span>
+                  <Disclosure.Indicator className="ml-0" />
+                </span>
+              </Disclosure.Trigger>
+            </Disclosure.Heading>
+            <Disclosure.Content>
+              <Disclosure.Body className="grid gap-2 px-0 pt-0 pb-4">
+                <ul className={s.loading ? "stale" : ""}>
+                  {clusters.map((c) => <ApiRow key={c.cluster} c={c} profiles={profiles} onSaved={() => setRev((n) => n + 1)} />)}
+                  {s.data && !clusters.length && <li className="py-4 text-center text-sm text-muted">No cluster known yet: none of the agents has answered.</li>}
+                </ul>
+                <p className="text-xs text-muted">
+                  The dash host calls a cluster's address: <code className="mono">POST</code>, <code className="mono">Content-Type: application/json</code>,
+                  body <code className="mono">{'{"email":"<the address typed below>"}'}</code>, so it has to be reachable from the dash host.
+                  A login creates VPNs in the clusters it may see (Accounts). A cluster left empty cannot create: asking there fails with "no API set".
+                </p>
+              </Disclosure.Body>
+            </Disclosure.Content>
+          </Disclosure>
+        </Card>
       )}
 
-      <Panel title="Create a VPN" actions={<span className="text-xs text-muted">after a VPN is created in a cluster, the next one there waits a minute</span>}>
+      <Panel title="Create a VPN">
         <form onSubmit={create} className="grid gap-4">
           <div className="grid gap-2">
             <span className="text-sm font-medium">Cluster</span>
@@ -137,9 +147,7 @@ export function CreateVPN({ me, profiles }: { me: Me; profiles: string[] }) {
               <Label>Email of the person who gets the VPN</Label>
               <Input variant="secondary" placeholder="name@example.com" autoComplete="off" />
             </TextField>
-            <Button type="submit" isPending={busy} isDisabled={!picked || wait > 0}>
-              {wait > 0 ? <span className="num">Wait {wait} s</span> : "Create"}
-            </Button>
+            <Button type="submit" isPending={busy} isDisabled={!picked}>Create</Button>
           </div>
           {(error || s.error) && <Alert status="danger" role="alert"><Alert.Indicator /><Alert.Content><Alert.Title>{error || s.error}</Alert.Title></Alert.Content></Alert>}
           {result && (

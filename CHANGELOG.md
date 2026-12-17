@@ -1,8 +1,28 @@
 # Changelog
 
-Versions apply to both images, `ovpn-agent` and `ovpn-dash`. Upgrade: load the new images,
-change the version on the `image:` line of each host's `docker-compose.yml`,
-`docker compose up -d` (see README, Upgrade).
+Up to 0.1.14 a version applied to both images. From 0.1.15 each image, `ovpn-agent` and
+`ovpn-dash`, has its own version and a release bumps only the one that changed (tags
+`dash-vX.Y.Z`, `agent-vX.Y.Z`). Upgrade: load the new image, change the version on the
+`image:` line of that host's `docker-compose.yml`, `docker compose up -d` (see README, Upgrade).
+
+## dash 0.1.15 - 2026-12-17
+
+Dash only: the agent stays 0.1.14 (no new agent image). Nothing to do on upgrade.
+
+### Changed
+
+- "Create VPN" no longer waits a minute between two VPNs of a cluster: each press of Create
+  sends one request at once. `GET /api/vpn-issue` and `POST /api/vpn-issue` no longer answer
+  `wait` / `every`, and a request is never refused with 429.
+- "Create VPN", admins: the list of cluster APIs is folded under one line that says how many
+  clusters have one ("3 of 5 set"); a click opens it, and the browser remembers.
+- Changing a password asks for the new one twice and sends nothing until both match, on
+  "My login" and when an admin sets a login's password: a typo can no longer lock a login out.
+- New look from the Observability UI kit (HeroUI v3, same colours): a sidebar in two groups
+  (Monitor, Manage) that stays in place while the page scrolls and becomes a menu on phones;
+  a title and a one-line description on each page; an account menu (Accounts / My login,
+  Log out) in the header; the login page follows the light or dark theme; Accounts laid out
+  as settings sections (My login, Password, Logins).
 
 ## 0.1.14 - 2026-12-09
 

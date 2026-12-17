@@ -68,24 +68,28 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 On any machine with Docker (Git Bash on Windows works):
 
 ```sh
-scripts/release.sh 0.1.14
+scripts/release.sh 0.1.15 dash      # only the dash changed; "agent" for the agent, nothing for both
 ```
 
-Result in `dist/`:
+Result in `dist/` (for both):
 
 ```text
-ovpn-agent-0.1.14.image.tar.gz    image vihat/ovpn-agent:0.1.14 (~3 MB)
+ovpn-agent-<v>.image.tar.gz      image vihat/ovpn-agent:<v> (~3 MB)
 ovpn-agent/                      docker-compose.yml + .env + data/ -> OpenVPN host
-ovpn-dash-0.1.14.image.tar.gz     image vihat/ovpn-dash:0.1.14 (~10 MB)
+ovpn-dash-<v>.image.tar.gz       image vihat/ovpn-dash:<v> (~10 MB)
 ovpn-dash/                       docker-compose.yml + .env + data/ -> monitor host
 SHA256SUMS
 ```
 
+**Each image has its own version** (from 0.1.15): a release bumps only the image whose code
+changed. The dash shows both versions in its footer.
+
 Builds are reproducible (same source + version = same binaries). Node is only needed inside Docker.
 
-With GitHub instead: push the repo, then `git tag v0.1.14 && git push --tags`. The workflow
-publishes `ghcr.io/<owner>/ovpn-agent:0.1.14` and `ghcr.io/<owner>/ovpn-dash:0.1.14`; on the hosts,
-set that name on the `image:` line and use `docker compose pull` instead of `docker load`.
+With GitHub instead: push the repo, then tag it: `git tag dash-v0.1.15 && git push --tags`
+publishes only `ghcr.io/<owner>/ovpn-dash:0.1.15` (`agent-vX.Y.Z` only the agent, `vX.Y.Z`
+both). On the hosts, set that name on the `image:` line and use `docker compose pull` instead
+of `docker load`.
 
 ## Lab
 
@@ -153,7 +157,7 @@ variable per OpenVPN profile. `scripts/release.sh` puts both files into `dist/`.
 ### 1. Monitor host (dash), first
 
 ```sh
-docker load -i /tmp/ovpn-dash-0.1.14.image.tar.gz && rm /tmp/ovpn-dash-0.1.14.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.15.image.tar.gz && rm /tmp/ovpn-dash-0.1.15.image.tar.gz
 ss -ltn | grep ':9178 '                 # nothing: port is free
 cd /opt/ovpn-dash
 grep OVPN_AGENT .env                    # http://<vpn-host>:9177, or name=url,name=url (see "Several OpenVPN hosts")
@@ -238,9 +242,8 @@ curl -X POST http://<vpn-host>:8089/api/vpn/issue -H 'Content-Type: application/
   HTTP status (`500 Internal Server Error`), or "no answer from the API". **The addresses are
   for admins only**, as is the text an API answered. The dash host makes the call, so it needs
   a route to the addresses and the browser does not.
-- **A minute between two VPNs of one cluster**: after a VPN is created in a cluster, the next
-  one there has to wait a minute (the button counts it down), whoever asks. Other clusters
-  are not held up. A request that failed starts no wait. A 2xx answer counts as created.
+- **No wait**: each press of Create sends one request, the next can follow at once. A 2xx
+  answer counts as created.
 - Every request (time, cluster, email, login, result) is listed below the form, an admin's
   list holding everyone's and a user's its own, and is kept as long as the history; also in
   the container log (`grep vpn:`). The text an API answered is not kept.
@@ -453,7 +456,7 @@ ls -ldn data/run && ls -ln data/run/           # drwx------ 0 0; mgmt-{udp,tcp}.
 
 # 3. On <VM>: the release folders from dist/ (both on the VM)
 docker load -i /tmp/ovpn-agent-0.1.14.image.tar.gz
-docker load -i /tmp/ovpn-dash-0.1.14.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.15.image.tar.gz
 cd /opt/ovpn-agent
 vi docker-compose.yml   # keep one volume line: ${OVPN_RUN_TEST}:/srv/ovpn/test:ro
 printf 'OVPN_LISTEN=<VM>:9177\nOVPN_RUN_TEST=/srv/openvpn-test/data/run\n' > .env

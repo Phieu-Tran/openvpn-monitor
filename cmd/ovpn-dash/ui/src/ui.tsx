@@ -2,10 +2,11 @@
 import {
   Button, Card, Chip, Dropdown, Label, ListBox, SearchField, Select, Switch, Table, ToggleButton, ToggleButtonGroup, toast,
 } from "@heroui/react";
+import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { siAndroid, siApple, siLinux } from "simple-icons";
 import { seriesColor } from "./charts";
-import { appName, bytes, countryName, flagEmoji, osName, platName } from "./lib";
+import { appName, bytes, countryName, flagEmoji, osName, platName, usePref } from "./lib";
 import type { Device } from "./lib";
 
 // A profile keeps one colour everywhere (charts, tags, row accents): its position in the
@@ -256,6 +257,45 @@ export function CopyButton({ text }: { text: string }) {
 export function Badge({ tone, children, title }: { tone: "success" | "danger" | "warning" | "default"; children: ReactNode; title?: string }) {
   return <span title={title} className="whitespace-nowrap"><Chip size="sm" variant="soft" color={tone}>{children}</Chip></span>;
 }
+
+type Theme = "system" | "light" | "dark";
+const NEXT_THEME: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
+const THEME_ICON = { system: "system", light: "sun", dark: "moon" } as const;
+
+// ThemeButton cycles system, light, dark and applies the choice (kept per browser).
+export function ThemeButton() {
+  const [theme, setTheme] = usePref<Theme>("theme", "system");
+  useEffect(() => {
+    const os = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const dark = theme === "dark" || (theme === "system" && os.matches);
+      const root = document.documentElement;
+      root.classList.toggle("dark", dark);
+      root.dataset.theme = dark ? "dark" : "light";
+      root.style.colorScheme = dark ? "dark" : "light";
+    };
+    apply();
+    os.addEventListener("change", apply);
+    return () => os.removeEventListener("change", apply);
+  }, [theme]);
+  return (
+    <Button isIconOnly size="sm" variant="ghost" aria-label={`Theme: ${theme}. Switch to ${NEXT_THEME[theme]}`} onPress={() => setTheme(NEXT_THEME[theme])}>
+      <Icon name={THEME_ICON[theme]} />
+    </Button>
+  );
+}
+
+// The product mark and name; the name hides when the sidebar is folded.
+export const Brand = ({ collapsed }: { collapsed?: boolean }) => (
+  <span className="flex items-center gap-2.5">
+    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground" aria-hidden="true">
+      <svg viewBox="0 0 24 24" className="size-4.5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6zM9 12l2 2 4-4" />
+      </svg>
+    </span>
+    {!collapsed && <span className="leading-tight"><b className="block text-sm text-foreground">OpenVPN Monitor</b><span className="text-xs font-normal text-muted">who is online</span></span>}
+  </span>
+);
 
 // Line icons (24px grid, stroke), drawn inline: no icon font, nothing fetched.
 export const ICONS = {

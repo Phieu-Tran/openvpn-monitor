@@ -1,0 +1,99 @@
+/* Kit tokens on top of the HeroUI default theme. Import after @heroui/styles. */
+/*
+ * Categorical chart palette (8 slots, fixed order). HeroUI ships no chart colors and its
+ * status colors are reserved for meaning, so series use these. Validated with the dataviz
+ * validator against HeroUI surfaces: light #ffffff and dark #1c1c20 — CVD ΔE ≥ 10.1,
+ * normal-vision ΔE ≥ 20.5. Slots 2–5 sit under 3:1 on the light surface, so every chart
+ * ships direct labels or a table view.
+ * Order (2026-12-10): blue, orange, teal, purple, pink, green, amber, red, so neighbouring slots differ in hue
+ * family (orange and amber are no longer slots 2 and 4). Red is last: it reads as danger.
+ */
+:root,
+.light,
+[data-theme='light'] {
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #6a4ce2;
+  --chart-5: #ee7fac;
+  --chart-6: #008a17;
+  --chart-7: #f2a600;
+  --chart-8: #ec4647;
+}
+
+.dark,
+[data-theme='dark'] {
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #9887ef;
+  --chart-5: #e24d8b;
+  --chart-6: #0aac23;
+  --chart-7: #d28e05;
+  --chart-8: #eb6263;
+}
+
+/* Charts draw in from the left once; skipped when the user prefers reduced motion. */
+@keyframes chart-reveal {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+.chart-reveal {
+  animation: chart-reveal 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes chart-reveal-rect {
+  from {
+    transform: scaleX(0);
+  }
+}
+.chart-reveal-rect {
+  transform-box: fill-box;
+  transform-origin: left;
+  animation: chart-reveal-rect 800ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes chart-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+.chart-grow {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: chart-grow 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes chart-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+.chart-grow-x {
+  transform-box: fill-box;
+  transform-origin: left;
+  animation: chart-grow-x 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+/* TextShimmer: a light band sweeping across muted text. */
+@keyframes text-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+.text-shimmer {
+  animation: text-shimmer 2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-reveal,
+  .chart-reveal-rect,
+  .chart-grow,
+  .chart-grow-x,
+  .text-shimmer {
+    animation: none;
+  }
+}

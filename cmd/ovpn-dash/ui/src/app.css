@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@heroui/styles";
+@import "./ui/kit.css";
 
 /* Country flags: Windows has no flag emoji, so ship them (Twemoji, CC-BY 4.0) for that range only. */
 @font-face {

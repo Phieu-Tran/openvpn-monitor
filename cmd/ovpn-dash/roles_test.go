@@ -236,8 +236,8 @@ func TestCreateVPN(t *testing.T) {
 	}
 	// failed: a user is told why (no API set, the API's status), an admin also what the API said
 	status = 500
-	for c, want := range map[string]string{"a/dev": `{"ok":false,"status":"no API set for this cluster","wait":0}`,
-		"a/sale": `{"ok":false,"status":"500 Internal Server Error","wait":0}`} {
+	for c, want := range map[string]string{"a/dev": `{"ok":false,"status":"no API set for this cluster"}`,
+		"a/sale": `{"ok":false,"status":"500 Internal Server Error"}`} {
 		if w := issue(lan, c, "sale1@example.com"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 			t.Fatalf("%s for a user: %d %s", c, w.Code, w.Body)
 		}
@@ -247,34 +247,29 @@ func TestCreateVPN(t *testing.T) {
 	}
 	// created: a user learns that, not the text the API answered
 	status = 200
-	if w := issue(lan, "a/sale", "sale1@example.com"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"ok":true,"status":"200 OK","wait":60}` {
+	if w := issue(lan, "a/sale", "sale1@example.com"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"ok":true,"status":"200 OK"}` {
 		t.Fatalf("issue: %d %s", w.Code, w.Body)
 	}
 	if len(got) != 3 || got[2] != `POST /sale/issue application/json {"email":"sale1@example.com"}` {
 		t.Fatalf("the API got %q", got)
 	}
-	// once a minute per cluster, whoever asks; another cluster is not held up
-	if w := issue(root, "a/sale", "sale2@example.com"); w.Code != 429 || len(got) != 3 {
-		t.Fatalf("second in the minute: %d %s", w.Code, w.Body)
+	// no wait: the next one in the same cluster goes out at once, as in another cluster
+	if w := issue(root, "a/sale", "sale2@example.com"); w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) || len(got) != 4 {
+		t.Fatalf("second in the same cluster: %d %s", w.Code, w.Body)
 	}
 	s.do(root, "POST", "/api/admin/vpn-issue", `{"cluster":"b/sale","url":"`+upstream.URL+`/b"}`)
-	if w := issue(root, "b/sale", "sale2@example.com"); w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) || len(got) != 4 {
+	if w := issue(root, "b/sale", "sale2@example.com"); w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) || len(got) != 5 {
 		t.Fatalf("other cluster: %d %s", w.Code, w.Body)
 	}
-	if v, raw := state(root); v.Clusters[1].Wait < 55 || v.Clusters[0].Wait != 0 || len(v.Issues) != 5 || v.Issues[0].Cluster != "b/sale" || v.Issues[1].Detail != "200 OK" {
+	if v, raw := state(root); len(v.Issues) != 6 || v.Issues[0].Cluster != "b/sale" || v.Issues[1].Detail != "200 OK" {
 		t.Fatalf("admin state: %s", raw)
 	}
-	if v, raw := state(lan); len(v.Issues) != 3 || v.Clusters[1].Wait < 55 || v.Issues[2].Detail != "no API set for this cluster" && v.Issues[1].Detail != "no API set for this cluster" {
+	if v, raw := state(lan); len(v.Issues) != 3 || v.Issues[2].Detail != "no API set for this cluster" && v.Issues[1].Detail != "no API set for this cluster" {
 		t.Fatalf("user state: %s", raw)
-	}
-	st.db.Exec("UPDATE vpn_issues SET t = t - 61")
-	if w := issue(root, "a/sale", "sale2@example.com"); w.Code != 200 || len(got) != 5 {
-		t.Fatalf("after a minute: %d %s", w.Code, w.Body)
 	}
 	// the API is down: said so, and its address stays with the admins
 	upstream.Close()
-	st.db.Exec("UPDATE vpn_issues SET t = t - 61")
-	if w := issue(lan, "a/sale", "sale3@example.com"); strings.TrimSpace(w.Body.String()) != `{"ok":false,"status":"no answer from the API","wait":0}` {
+	if w := issue(lan, "a/sale", "sale3@example.com"); strings.TrimSpace(w.Body.String()) != `{"ok":false,"status":"no answer from the API"}` {
 		t.Fatalf("API down, user: %s", w.Body)
 	}
 	if w := issue(root, "a/sale", "sale3@example.com"); !strings.Contains(w.Body.String(), "no answer") || !strings.Contains(w.Body.String(), "127.0.0.1") {

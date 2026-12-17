@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -24,19 +23,14 @@ import (
 // host that issues a VPN and mails it). A cluster without an API cannot create. The call is
 // made here, not by the browser: only the dash needs a route to the APIs. Everyone is told
 // why a request failed (no API set, the API's HTTP status, no answer); an API's address and
-// the text it answered are for admins only. Each cluster has its own minute: after a VPN is
-// created in one, the next in that cluster has to wait, whoever asks.
+// the text it answered are for admins only. There is no wait between two requests.
 
-const (
-	issueEvery = time.Minute
-	issueKey   = "vpn_issue_url:" // + cluster, in settings
-)
+const issueKey = "vpn_issue_url:" // + cluster, in settings
 
 type issuer struct {
 	store    *store
 	clusters func() []string // the clusters the agents report
 	client   *http.Client
-	mu       sync.Mutex // one request at a time: the once-a-minute check and the call are one step
 }
 
 func newIssuer(st *store, clusters func() []string) *issuer {
@@ -67,16 +61,8 @@ type vpnIssue struct {
 // issueCluster is a cluster on the Create VPN page.
 type issueCluster struct {
 	Cluster string `json:"cluster"`
-	Wait    int    `json:"wait"`          // seconds until the next VPN may be created there
 	Set     bool   `json:"set"`           // an API is set
 	URL     string `json:"url,omitempty"` // the API's address: admins only
-}
-
-// wait is how many seconds are left until the next VPN may be created in cluster.
-func (i *issuer) wait(cluster string) (int, error) {
-	last, err := i.store.lastIssue(cluster)
-	left := time.Until(time.Unix(last, 0).Add(issueEvery))
-	return max(0, int((left+time.Second-1)/time.Second)), err
 }
 
 // state: the clusters the login may create in (an admin: every cluster the agents report or
@@ -96,11 +82,7 @@ func (i *issuer) state(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(names)
 	clusters := []issueCluster{}
 	for _, c := range slices.Compact(names) {
-		wait, err := i.wait(c)
-		if !check(w, r, err) {
-			return
-		}
-		ic := issueCluster{Cluster: c, Wait: wait, Set: apis[c] != ""}
+		ic := issueCluster{Cluster: c, Set: apis[c] != ""}
 		if u.admin() {
 			ic.URL = apis[c]
 		}
@@ -110,7 +92,7 @@ func (i *issuer) state(w http.ResponseWriter, r *http.Request) {
 	if !check(w, r, err) {
 		return
 	}
-	writeJSON(w, map[string]any{"clusters": clusters, "every": int(issueEvery / time.Second), "issues": list})
+	writeJSON(w, map[string]any{"clusters": clusters, "issues": list})
 }
 
 func validCluster(c string) bool {
@@ -141,7 +123,7 @@ func (i *issuer) setURL(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{})
 }
 
-// issue answers {"ok", "status", "wait"}: status is the API's HTTP status or why it was not
+// issue answers {"ok", "status"}: status is the API's HTTP status or why it was not
 // called. An admin also gets "response", what the API (or the failed connection) said.
 func (i *issuer) issue(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Cluster, Email string }
@@ -157,17 +139,6 @@ func (i *issuer) issue(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(in.Email)
 	if a, err := mail.ParseAddress(email); err != nil || a.Address != email || len(email) > 254 {
 		jsonError(w, http.StatusBadRequest, "not an email address")
-		return
-	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	wait, err := i.wait(in.Cluster)
-	if !check(w, r, err) {
-		return
-	}
-	if wait > 0 {
-		w.Header().Set("Retry-After", fmt.Sprint(wait))
-		jsonError(w, http.StatusTooManyRequests, fmt.Sprintf("one VPN a minute per cluster: wait %d s", wait))
 		return
 	}
 	api, err := i.store.setting(issueKey + in.Cluster)
@@ -195,7 +166,6 @@ func (i *issuer) issue(w http.ResponseWriter, r *http.Request) {
 		i.store.failed(fmt.Errorf("vpn issue: %w", err))
 	}
 	out := map[string]any{"ok": ok, "status": status}
-	out["wait"], _ = i.wait(in.Cluster)
 	if u.admin() {
 		out["response"] = answer // may name the address (a failed connection does)
 	}
@@ -240,13 +210,6 @@ func (s *store) setSetting(k, v string) (err error) {
 func (s *store) addIssue(user, cluster, email string, ok bool, detail string) error {
 	_, err := s.db.Exec("INSERT INTO vpn_issues (t, user, cluster, email, ok, detail) VALUES (unixepoch(), ?, ?, ?, ?, ?)", user, cluster, email, ok, detail)
 	return err
-}
-
-// lastIssue is when the last VPN was created in cluster (unix seconds, 0 = never). A request
-// that failed does not count: it may be tried again at once.
-func (s *store) lastIssue(cluster string) (t int64, err error) {
-	err = s.db.QueryRow("SELECT coalesce(max(t), 0) FROM vpn_issues WHERE ok = 1 AND cluster = ?", cluster).Scan(&t)
-	return t, err
 }
 
 // issues returns the newest requests first, of one login or of all (""). ponytail: last 200, no paging.
