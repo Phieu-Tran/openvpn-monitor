@@ -18,7 +18,7 @@ ARG GEOIP_MONTH=2026-11
 RUN wget -qO- "https://download.db-ip.com/free/dbip-country-lite-${GEOIP_MONTH}.mmdb.gz" | gunzip > /dbip-country-lite.mmdb \
  && test -s /dbip-country-lite.mmdb
 
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
