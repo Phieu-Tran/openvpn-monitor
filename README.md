@@ -251,7 +251,7 @@ curl -X POST http://<vpn-host>:8089/api/vpn/issue -H 'Content-Type: application/
 ### 2. OpenVPN host (agent + iptables)
 
 ```sh
-docker load -i /tmp/ovpn-agent-0.1.14.image.tar.gz && rm /tmp/ovpn-agent-0.1.14.image.tar.gz
+docker load -i /tmp/ovpn-agent-0.1.15.image.tar.gz && rm /tmp/ovpn-agent-0.1.15.image.tar.gz
 ls -ldn <profile-dir>/data/run          # drwx------ 0 0: hence user "0:0" (no capabilities)
 cd /opt/ovpn-agent
 cat .env                                # OVPN_LISTEN=<vpn-host>:9177, one OVPN_RUN_* per profile
@@ -455,7 +455,7 @@ ls -ldn data/run && ls -ln data/run/           # drwx------ 0 0; mgmt-{udp,tcp}.
 # connect test1 to UDP and test2 to TCP from a laptop/phone
 
 # 3. On <VM>: the release folders from dist/ (both on the VM)
-docker load -i /tmp/ovpn-agent-0.1.14.image.tar.gz
+docker load -i /tmp/ovpn-agent-0.1.15.image.tar.gz
 docker load -i /tmp/ovpn-dash-0.1.16.image.tar.gz
 cd /opt/ovpn-agent
 vi docker-compose.yml   # keep one volume line: ${OVPN_RUN_TEST}:/srv/ovpn/test:ro
@@ -475,7 +475,7 @@ Checks on `<VM>`:
 - `cat /srv/openvpn-test/data/state/status-udp.log`: same CN, real address, connected since.
 - Restart one OpenVPN container: the agent shows it down at most one cycle, then up again.
 - Raw capture for the parser tests (save under `internal/mgmt/testdata/`, CNs and IPs masked):
-  `docker run --rm --network none --user 0:0 -v /srv/openvpn-test/data/run:/s:ro vihat/ovpn-agent:0.1.14 -dump /s/mgmt-udp.sock`
+  `docker run --rm --network none --user 0:0 -v /srv/openvpn-test/data/run:/s:ro vihat/ovpn-agent:0.1.15 -dump /s/mgmt-udp.sock`
 
 Cleanup: `docker compose down` in `/opt/ovpn-agent`, `/opt/ovpn-dash` and `/srv/openvpn-test`.
 
