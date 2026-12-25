@@ -3,10 +3,39 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// /metrics: only the token in the file gets in, and no usable token means nobody.
+func TestBearer(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "metrics.token")
+	h := bearer(file, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("data")) })
+	try := func(header string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/metrics", nil)
+		r.Header.Set("Authorization", header)
+		w := httptest.NewRecorder()
+		h(w, r)
+		if w.Code != want || (want != 200 && strings.Contains(w.Body.String(), "data")) {
+			t.Errorf("%q: %d, want %d", header, w.Code, want)
+		}
+	}
+	try("", 401) // no file
+	try("Bearer ", 401)
+	os.WriteFile(file, nil, 0o600)
+	try("Bearer ", 401) // empty file
+	os.WriteFile(file, []byte("0123456789abcdef\n"), 0o600)
+	try("Bearer 0123456789abcdef", 200)
+	try("Bearer 0123456789abcdeX", 401)
+	try("0123456789abcdef", 401)
+	try("", 401)
+	os.WriteFile(file, []byte("fedcba9876543210\n"), 0o600) // changed: no restart
+	try("Bearer 0123456789abcdef", 401)
+	try("Bearer fedcba9876543210", 200)
+}
 
 func TestAuth(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "users")

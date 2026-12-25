@@ -68,7 +68,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 On any machine with Docker (Git Bash on Windows works):
 
 ```sh
-scripts/release.sh 0.1.16 dash      # only the dash changed; "agent" for the agent, nothing for both
+scripts/release.sh 0.1.17 dash      # only the dash changed; "agent" for the agent, nothing for both
 ```
 
 Result in `dist/` (for both):
@@ -86,8 +86,8 @@ changed. The dash shows both versions in its footer.
 
 Builds are reproducible (same source + version = same binaries). Node is only needed inside Docker.
 
-With GitHub instead: push the repo, then tag it: `git tag dash-v0.1.16 && git push --tags`
-publishes only `ghcr.io/<owner>/ovpn-dash:0.1.16` (`agent-vX.Y.Z` only the agent, `vX.Y.Z`
+With GitHub instead: push the repo, then tag it: `git tag dash-v0.1.17 && git push --tags`
+publishes only `ghcr.io/<owner>/ovpn-dash:0.1.17` (`agent-vX.Y.Z` only the agent, `vX.Y.Z`
 both). On the hosts, set that name on the `image:` line and use `docker compose pull` instead
 of `docker load`.
 
@@ -157,7 +157,7 @@ variable per OpenVPN profile. `scripts/release.sh` puts both files into `dist/`.
 ### 1. Monitor host (dash), first
 
 ```sh
-docker load -i /tmp/ovpn-dash-0.1.16.image.tar.gz && rm /tmp/ovpn-dash-0.1.16.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.17.image.tar.gz && rm /tmp/ovpn-dash-0.1.17.image.tar.gz
 ss -ltn | grep ':9178 '                 # nothing: port is free
 cd /opt/ovpn-dash
 grep OVPN_AGENT .env                    # http://<vpn-host>:9177, or name=url,name=url (see "Several OpenVPN hosts")
@@ -215,14 +215,36 @@ Changes apply at once, no restart; a new password or a deleted login ends that l
 format of 0.1.13, whose users are therefore admins) and `name:salt:hash:["server/profile",...]`
 for a user. No file, an empty file or a deleted file all mean nobody can log in: a mistake
 locks the page, it never opens it. The page asks for a login whenever `/api/*` answers 401;
-`/healthz` and `/metrics` (counts per server and profile only, no user name or IP) stay open
-for Docker and Prometheus. Failed logins are slowed to one per second. Every attempt (time,
-user, IP, result) is kept in the history database as long as the history and shown to admins
+`/healthz` stays open for Docker; `/metrics` needs its own token (see Prometheus). Failed
+logins are slowed to one per second. Every attempt (time, user, IP, result) is kept in the
+history database as long as the history and shown to admins
 in the "Dashboard logins" view; also in the container log, with every change of a login
 (`docker compose logs dash | grep -E 'login:|users:'`). The IP is Nginx's `X-Real-IP` header
 when set (`proxy_set_header X-Real-IP $remote_addr;`), else 127.0.0.1. Restarting the dash logs
 everyone out. Behind Nginx with TLS add `proxy_set_header X-Forwarded-Proto $scheme;` so the
 cookie is marked Secure. Nginx basic auth is no longer needed; keep `allow <lan>; deny all;`.
+
+### Prometheus
+
+`/metrics` on the dash answers only to the bearer token in `data/metrics.token` (not the agent's
+token, which also reads user names). Without that file nobody can read it. On the dash host:
+
+```sh
+openssl rand -hex 32 > data/metrics.token   # a new one works at once, no restart
+chown 65532:65532 data/metrics.token && chmod 600 data/metrics.token
+```
+
+Copy it to the Prometheus host, readable by Prometheus only:
+
+```yaml
+scrape_configs:
+  - job_name: ovpn-dash
+    scheme: https
+    authorization:
+      credentials_file: /etc/prometheus/ovpn-dash.token
+    static_configs:
+      - targets: ["<dash domain>"]
+```
 
 ### Create VPN
 
@@ -456,7 +478,7 @@ ls -ldn data/run && ls -ln data/run/           # drwx------ 0 0; mgmt-{udp,tcp}.
 
 # 3. On <VM>: the release folders from dist/ (both on the VM)
 docker load -i /tmp/ovpn-agent-0.1.15.image.tar.gz
-docker load -i /tmp/ovpn-dash-0.1.16.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.17.image.tar.gz
 cd /opt/ovpn-agent
 vi docker-compose.yml   # keep one volume line: ${OVPN_RUN_TEST}:/srv/ovpn/test:ro
 printf 'OVPN_LISTEN=<VM>:9177\nOVPN_RUN_TEST=/srv/openvpn-test/data/run\n' > .env
@@ -506,11 +528,11 @@ Configuration is by environment variable (set in the compose files): agent `OVPN
 `OVPN_ROOT`, `OVPN_TOKEN_FILE`; dash `OVPN_LISTEN`, `OVPN_AGENT`, `OVPN_TOKEN_FILE`, `OVPN_DATA`.
 Every binary also has `-version`, `-check` and `-healthcheck`.
 
-ovpn-dash (behind Nginx, no token):
+ovpn-dash (behind Nginx; `/api/*` needs a login):
 
 - `GET /healthz`: `ok` (Docker healthcheck).
 - `GET /api/status`: versions, per agent (`agents`) ok / last success / poll errors, history counts, write errors.
-- `GET /metrics`: Prometheus text, one place to scrape for every server. Dash health (see Verify),
+- `GET /metrics` (bearer, `data/metrics.token`): Prometheus text, one place to scrape for every server. Dash health (see Verify),
   and per server (label `server`): `ovpn_dash_instance_up`, `ovpn_dash_instance_clients`
   (authenticated) and `ovpn_dash_instance_unauthenticated` (UNDEF right now), labels instance and
   profile; counters since the dash started: `ovpn_dash_unauthenticated_total` (the "Not

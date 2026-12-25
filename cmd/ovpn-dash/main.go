@@ -146,10 +146,14 @@ func main() {
 		writeJSON(w, map[string]any{"version": version, "agents": agents, "store": st.status(),
 			"geoip": geoDesc, "geoip_ok": geoOK, "alerts": alerts})
 	})
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+	metricsToken := filepath.Join(*dataDir, "metrics.token")
+	if _, err := app.ReadToken(metricsToken); err != nil {
+		log.Printf("metrics: nobody can read /metrics: %v", err)
+	}
+	mux.HandleFunc("GET /metrics", bearer(metricsToken, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		io.WriteString(w, metrics(p.status(), st.status()))
-	})
+	}))
 	(&api{store: st, alerts: alerts}).routes(mux)
 	login := newAuth(filepath.Join(*dataDir, "users"))
 	login.record = st.addDashLogin

@@ -5,6 +5,16 @@ Up to 0.1.14 a version applied to both images. From 0.1.15 each image, `ovpn-age
 `dash-vX.Y.Z`, `agent-vX.Y.Z`). Upgrade: load the new image, change the version on the
 `image:` line of that host's `docker-compose.yml`, `docker compose up -d` (see README, Upgrade).
 
+## dash 0.1.17 - 2026-12-25
+
+Dash only: the agent stays 0.1.15 (no new agent image).
+
+### Security
+
+- `/metrics` on the dash was open to anyone who could reach it; it now needs the bearer token in
+  `data/metrics.token`. **On upgrade** create that file and give Prometheus the token (README,
+  Prometheus), or its scrapes get 401. Without the file nobody can read `/metrics`.
+
 ## agent 0.1.15 - 2026-12-17
 
 Agent only: the same code as 0.1.14, built with Go 1.26.12, which fixes three net/http

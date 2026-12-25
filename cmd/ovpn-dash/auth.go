@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ovpn-dash/internal/app"
 )
 
 // Login. data/users holds one line per login (PBKDF2-SHA256):
@@ -32,8 +34,8 @@ import (
 //
 // `ovpn-dash -passwd <name>` writes admins (the first one has to come from there); admins add
 // the rest on the Accounts page. Login is always required: with no login (no file, empty
-// file) nobody gets in. The page and /healthz, /metrics stay open; /api/* needs a session
-// and /api/admin/* an admin.
+// file) nobody gets in. The page and /healthz stay open; /api/* needs a session, /api/admin/*
+// an admin and /metrics the bearer token in data/metrics.token (see bearer).
 
 const (
 	pbkdfIter  = 600_000
@@ -271,6 +273,20 @@ func (a *auth) wrap(h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// bearer lets through only requests with the token in file (Prometheus). The file is read
+// every time, so a new token needs no restart; no file or a short token = nobody gets in.
+func bearer(file string, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, err := app.ReadToken(file)
+		if err != nil || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		h(w, r)
+	}
 }
 
 // readJSON decodes a small JSON body; false = answered 400. JSON only: a form on another
