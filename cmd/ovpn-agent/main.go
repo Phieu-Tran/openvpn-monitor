@@ -1,5 +1,5 @@
 // ovpn-agent polls the local OpenVPN management sockets and serves the result
-// over HTTP (bearer token) to ovpn-dash and Prometheus.
+// over HTTPS (key derived from the token, bearer token) to ovpn-dash and Prometheus.
 package main
 
 import (
@@ -58,7 +58,11 @@ func main() {
 		fmt.Println("ovpn-agent", version)
 		return
 	case *healthcheck:
-		app.Healthcheck(*listen)
+		token, err := app.ReadToken(*tokenFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		app.Healthcheck(app.Client(token), app.LocalURL("https", *listen))
 	case *check:
 		selfCheck(*listen, *root, *tokenFile, *timeout, nets, logins)
 	case *dump != "":
@@ -86,6 +90,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	tlsConf, err := app.ServerTLS(token)
+	if err != nil {
+		log.Fatal(err)
+	}
 	p := newPoller(*root, *timeout)
 	p.poll()
 	go func() {
@@ -97,13 +105,14 @@ func main() {
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           p.handler(token, flows, logins),
+		TLSConfig:         tlsConf,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	log.Printf("listening on %s, root %s, interval %s", *listen, *root, *interval)
-	log.Fatal(srv.ListenAndServe())
+	log.Printf("listening on https://%s, root %s, interval %s", *listen, *root, *interval)
+	log.Fatal(srv.ListenAndServeTLS("", ""))
 }
 
 func (p *poller) handler(token string, flows *flowLog, logins *loginLog) http.Handler {
@@ -181,11 +190,21 @@ func selfCheck(listen, root, tokenFile string, timeout time.Duration, nets []net
 			return fmt.Sprintf("OpenVPN %s, %d sessions", st.Version, len(st.Clients)), nil
 		})
 	}
-	base := app.LocalURL(listen)
+	base, client := app.LocalURL("https", listen), app.Client(token)
+	expect := func(url, token string, want int) (string, error) {
+		code, _, err := app.Get(client, url, token)
+		if err != nil {
+			return "", err
+		}
+		if code != want {
+			return "", fmt.Errorf("status %d, want %d", code, want)
+		}
+		return fmt.Sprintf("%d", code), nil
+	}
 	c.Run("GET "+base+"/healthz", func() (string, error) { return expect(base+"/healthz", "", 200) })
 	c.Run("GET /api/v1/sessions without token", func() (string, error) { return expect(base+"/api/v1/sessions", "", 401) })
 	c.Run("GET /api/v1/sessions with token", func() (string, error) {
-		code, body, err := app.Get(base+"/api/v1/sessions", token)
+		code, body, err := app.Get(client, base+"/api/v1/sessions", token)
 		if err != nil || code != 200 {
 			return "", fmt.Errorf("status %d %v", code, err)
 		}
@@ -227,7 +246,7 @@ func selfCheck(listen, root, tokenFile string, timeout time.Duration, nets []net
 			return fmt.Sprintf("%d new connections from VPN clients (0 is fine when nobody is working)", l.events.Load()), nil
 		})
 		c.Run("GET /api/v1/flows", func() (string, error) {
-			code, body, err := app.Get(base+"/api/v1/flows", token)
+			code, body, err := app.Get(client, base+"/api/v1/flows", token)
 			if err != nil || code != 200 {
 				return "", fmt.Errorf("status %d %v (agent older than 0.1.7?)", code, err)
 			}
@@ -242,15 +261,4 @@ func selfCheck(listen, root, tokenFile string, timeout time.Duration, nets []net
 		})
 	}
 	c.Exit()
-}
-
-func expect(url, token string, want int) (string, error) {
-	code, _, err := app.Get(url, token)
-	if err != nil {
-		return "", err
-	}
-	if code != want {
-		return "", fmt.Errorf("status %d, want %d", code, want)
-	}
-	return fmt.Sprintf("%d", code), nil
 }

@@ -8,7 +8,7 @@ UDP/TCP, VPN IP, real IP, traffic, rate), plus session history, per-user summari
  10 x openvpn -- data/run/mgmt-{udp,tcp}.sock              existing Nginx (TLS, LAN allow)
         | (dir bind-mount, read-only)                                    | proxy_pass
  ovpn-agent (container, host network, uid 0, no caps)         ovpn-dash (127.0.0.1:9178) -> data/ (history)
-   <vpn-host>:9177, bearer token   <---- HTTP, every 5s -----------------+
+   <vpn-host>:9177, bearer token   <---- HTTPS, every 5s ----------------+
  iptables: tcp/9177 only from <monitor-host>
 ```
 
@@ -68,7 +68,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 On any machine with Docker (Git Bash on Windows works):
 
 ```sh
-scripts/release.sh 0.1.17 dash      # only the dash changed; "agent" for the agent, nothing for both
+scripts/release.sh 0.1.18 dash      # only the dash changed; "agent" for the agent, nothing for both
 ```
 
 Result in `dist/` (for both):
@@ -86,8 +86,8 @@ changed. The dash shows both versions in its footer.
 
 Builds are reproducible (same source + version = same binaries). Node is only needed inside Docker.
 
-With GitHub instead: push the repo, then tag it: `git tag dash-v0.1.17 && git push --tags`
-publishes only `ghcr.io/<owner>/ovpn-dash:0.1.17` (`agent-vX.Y.Z` only the agent, `vX.Y.Z`
+With GitHub instead: push the repo, then tag it: `git tag dash-v0.1.18 && git push --tags`
+publishes only `ghcr.io/<owner>/ovpn-dash:0.1.18` (`agent-vX.Y.Z` only the agent, `vX.Y.Z`
 both). On the hosts, set that name on the `image:` line and use `docker compose pull` instead
 of `docker load`.
 
@@ -111,12 +111,12 @@ Checks:
 
 ```sh
 T=$(cat agent.token)
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9177/api/v1/sessions                          # 401
-curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $T" http://127.0.0.1:9177/api/v1/sessions  # 200
-curl -s http://127.0.0.1:9177/healthz                                                                    # ok
+curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1:9177/api/v1/sessions                          # 401
+curl -sk -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $T" https://127.0.0.1:9177/api/v1/sessions  # 200
+curl -sk https://127.0.0.1:9177/healthz                                                                    # ok
 docker compose logs fake | grep 'conn close' | tail -3    # cmds=["status 3" "log all" "quit"], closed after ~1ms
 docker compose exec fake /app -query /srv/ovpn/sale/mgmt-udp.sock   # a second client still gets in
-curl -s -H "Authorization: Bearer $T" http://127.0.0.1:9177/metrics \
+curl -sk -H "Authorization: Bearer $T" https://127.0.0.1:9177/metrics \
   | docker run --rm -i --entrypoint promtool prom/prometheus:v3.5.0 check metrics   # no output, exit 0
 ```
 
@@ -157,10 +157,10 @@ variable per OpenVPN profile. `scripts/release.sh` puts both files into `dist/`.
 ### 1. Monitor host (dash), first
 
 ```sh
-docker load -i /tmp/ovpn-dash-0.1.17.image.tar.gz && rm /tmp/ovpn-dash-0.1.17.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.18.image.tar.gz && rm /tmp/ovpn-dash-0.1.18.image.tar.gz
 ss -ltn | grep ':9178 '                 # nothing: port is free
 cd /opt/ovpn-dash
-grep OVPN_AGENT .env                    # http://<vpn-host>:9177, or name=url,name=url (see "Several OpenVPN hosts")
+grep OVPN_AGENT .env                    # https://<vpn-host>:9177, or name=url,name=url (see "Several OpenVPN hosts")
 openssl rand -hex 32 > data/agent.token # the shared token; copied to the agent host below
 chown -R 65532:65532 data && chmod 750 data && chmod 600 data/agent.token
 docker compose up -d
@@ -273,7 +273,7 @@ curl -X POST http://<vpn-host>:8089/api/vpn/issue -H 'Content-Type: application/
 ### 2. OpenVPN host (agent + iptables)
 
 ```sh
-docker load -i /tmp/ovpn-agent-0.1.15.image.tar.gz && rm /tmp/ovpn-agent-0.1.15.image.tar.gz
+docker load -i /tmp/ovpn-agent-0.1.17.image.tar.gz && rm /tmp/ovpn-agent-0.1.17.image.tar.gz
 ls -ldn <profile-dir>/data/run          # drwx------ 0 0: hence user "0:0" (no capabilities)
 cd /opt/ovpn-agent
 cat .env                                # OVPN_LISTEN=<vpn-host>:9177, one OVPN_RUN_* per profile
@@ -293,6 +293,15 @@ iptables -L INPUT -n -v --line-numbers | grep 9177
 Make the two rules persistent with the mechanism the host already uses
 (`netfilter-persistent save` on Debian/Ubuntu, `service iptables save` on RHEL/CentOS).
 
+The connection from the dash is TLS 1.3, with no certificate to make or renew: the agent derives
+its key from `data/agent.token` and the dash accepts that key only. So nobody on the way can read
+the token or the sessions, or pose as the agent. Keep the token random (`openssl rand -hex 32`):
+a word someone chose could be guessed from the key. `curl` needs `-k` (it cannot check that key:
+use it on the OpenVPN host itself when you send the token).
+
+To change the token: write the new one to `data/agent.token` on the dash and on every agent, then
+`docker compose restart` on each.
+
 ### 3. Verify
 
 Each container checks itself with the exact mounts, permissions and network it runs with,
@@ -309,7 +318,7 @@ docker compose exec dash /app -check    # token, data/ writable, agent reachable
                                         # all instances up, history being written
 
 # firewall, from any other LAN host: times out
-curl -s -m 3 http://<vpn-host>:9177/healthz || echo blocked
+curl -sk -m 3 https://<vpn-host>:9177/healthz || echo blocked
 
 # on the OpenVPN host: compare with OpenVPN's own status files and ./vpn
 cat <profile-dir>/data/state/status-udp.log
@@ -322,7 +331,8 @@ Typical FAIL lines and what they mean:
 | `management sockets ...: none found` | the `OVPN_RUN_*` paths in the agent's `.env` |
 | `.../mgmt-udp.sock: permission denied` | agent not running as `user: "0:0"` |
 | `agent .../healthz: ... i/o timeout` | firewall on the OpenVPN host, or `OVPN_LISTEN` / `OVPN_AGENT` in the `.env` files |
-| `401: data/agent.token differs` | the two `data/agent.token` files are not the same |
+| `not the agent's key` | the two `data/agent.token` files are not the same (restart both sides after a change), or another machine answers at that address |
+| `agent wants https://` | `OVPN_AGENT` still says `http://` |
 | `data directory /data writable: permission denied` | `chown -R 65532:65532 data` on the dash host |
 
 Day-to-day health, without a token on the dash host:
@@ -354,7 +364,7 @@ them all, by name, on the dash:
 
 ```sh
 # /opt/ovpn-dash/.env
-OVPN_AGENT=vpn-2=http://<vpn-host-1>:9177,vpn-4=http://<vpn-host-2>:9177
+OVPN_AGENT=vpn-2=https://<vpn-host-1>:9177,vpn-4=https://<vpn-host-2>:9177
 docker compose up -d && docker compose exec dash /app -check   # one OK pair per agent
 ```
 
@@ -477,15 +487,15 @@ ls -ldn data/run && ls -ln data/run/           # drwx------ 0 0; mgmt-{udp,tcp}.
 # connect test1 to UDP and test2 to TCP from a laptop/phone
 
 # 3. On <VM>: the release folders from dist/ (both on the VM)
-docker load -i /tmp/ovpn-agent-0.1.15.image.tar.gz
-docker load -i /tmp/ovpn-dash-0.1.17.image.tar.gz
+docker load -i /tmp/ovpn-agent-0.1.17.image.tar.gz
+docker load -i /tmp/ovpn-dash-0.1.18.image.tar.gz
 cd /opt/ovpn-agent
 vi docker-compose.yml   # keep one volume line: ${OVPN_RUN_TEST}:/srv/ovpn/test:ro
 printf 'OVPN_LISTEN=<VM>:9177\nOVPN_RUN_TEST=/srv/openvpn-test/data/run\n' > .env
 (umask 077; openssl rand -hex 32 > data/agent.token)
 docker compose up -d && docker compose exec agent /app -check   # 2 sockets, 2/2 instances up
 cd /opt/ovpn-dash
-printf 'OVPN_AGENT=http://<VM>:9177\n' > .env
+printf 'OVPN_AGENT=https://<VM>:9177\n' > .env
 cp /opt/ovpn-agent/data/agent.token data/ && chown -R 65532:65532 data && chmod 600 data/agent.token
 docker compose up -d && docker compose exec dash /app -check    # all checks passed
 ```
@@ -497,7 +507,7 @@ Checks on `<VM>`:
 - `cat /srv/openvpn-test/data/state/status-udp.log`: same CN, real address, connected since.
 - Restart one OpenVPN container: the agent shows it down at most one cycle, then up again.
 - Raw capture for the parser tests (save under `internal/mgmt/testdata/`, CNs and IPs masked):
-  `docker run --rm --network none --user 0:0 -v /srv/openvpn-test/data/run:/s:ro vihat/ovpn-agent:0.1.15 -dump /s/mgmt-udp.sock`
+  `docker run --rm --network none --user 0:0 -v /srv/openvpn-test/data/run:/s:ro vihat/ovpn-agent:0.1.17 -dump /s/mgmt-udp.sock`
 
 Cleanup: `docker compose down` in `/opt/ovpn-agent`, `/opt/ovpn-dash` and `/srv/openvpn-test`.
 

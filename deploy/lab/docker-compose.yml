@@ -67,7 +67,7 @@ services:
     image: ovpn-dash:dev
     environment:
       OVPN_LISTEN: ":8080"
-      OVPN_AGENT: lab-a=http://agent:9177,lab-b=http://agent-b:9177
+      OVPN_AGENT: lab-a=https://agent:9177,lab-b=https://agent-b:9177
       OVPN_TOKEN_FILE: /run/secrets/agent_token
     healthcheck: *health
     read_only: true

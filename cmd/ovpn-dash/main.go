@@ -36,7 +36,7 @@ func main() {
 	// Defaults come from the environment, so `docker compose exec dash /app -check`
 	// sees the same configuration as the running process.
 	listen := flag.String("listen", app.Env("OVPN_LISTEN", "127.0.0.1:8080"), "listen address [$OVPN_LISTEN] (behind Nginx)")
-	agent := flag.String("agent", app.Env("OVPN_AGENT", ""), "ovpn-agent base URL, e.g. http://<OpenVPN host>:9177, or several as name=url,name=url (required) [$OVPN_AGENT]")
+	agent := flag.String("agent", app.Env("OVPN_AGENT", ""), "ovpn-agent base URL, e.g. https://<OpenVPN host>:9177, or several as name=url,name=url (required) [$OVPN_AGENT]")
 	tokenFile := flag.String("token-file", app.Env("OVPN_TOKEN_FILE", "/data/agent.token"), "file containing the agent bearer token [$OVPN_TOKEN_FILE]")
 	dataDir := flag.String("data", app.Env("OVPN_DATA", "/data"), "directory for the session history [$OVPN_DATA]")
 	geoPath := flag.String("geoip", app.Env("OVPN_GEOIP", "/data/geoip.mmdb"), "country database, MaxMind format (DB-IP Lite or GeoLite2 .mmdb), optional [$OVPN_GEOIP]")
@@ -73,7 +73,7 @@ func main() {
 		fmt.Println("ovpn-dash", version)
 		return
 	case *healthcheck:
-		app.Healthcheck(*listen)
+		app.Healthcheck(app.Client(""), app.LocalURL("http", *listen))
 	case *check:
 		selfCheck(*listen, agents, *tokenFile, *dataDir, *geoPath)
 	case *passwd != "":
@@ -93,7 +93,7 @@ func main() {
 
 	log.Printf("ovpn-dash %s", version)
 	if len(agents) == 0 {
-		log.Fatal("OVPN_AGENT is not set: the ovpn-agent base URL, e.g. http://<OpenVPN host>:9177")
+		log.Fatal("OVPN_AGENT is not set: the ovpn-agent base URL, e.g. https://<OpenVPN host>:9177")
 	}
 	token, err := app.ReadToken(*tokenFile)
 	if err != nil {
@@ -117,7 +117,7 @@ func main() {
 	p := &poller{
 		servers: agents,
 		token:   token,
-		client:  &http.Client{Timeout: 4 * time.Second},
+		client:  app.Client(token),
 		store:   st,
 		geo:     g,
 	}
@@ -167,6 +167,9 @@ func main() {
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	for _, a := range agents {
 		log.Printf("agent %s: %s", a.name, a.base)
+		if strings.HasPrefix(a.base, "http://") {
+			log.Printf("agent %s: http:// is not encrypted, the token can be read on the way: from agent 0.1.17 on use https://", a.name)
+		}
 	}
 	log.Printf("listening on %s", *listen)
 	log.Fatal(srv.ListenAndServe())
@@ -242,7 +245,8 @@ type server struct {
 	accessN uint64               // access log: new connections
 }
 
-// parseAgents reads OVPN_AGENT: "http://a:9177" or "hn=http://a:9177,hcm=http://b:9177".
+// parseAgents reads OVPN_AGENT: "https://a:9177" or "hn=https://a:9177,hcm=https://b:9177".
+// http:// is for agents up to 0.1.15.
 // Without a name, the host is the name.
 func parseAgents(s string) ([]*server, error) {
 	var out []*server
@@ -258,7 +262,7 @@ func parseAgents(s string) ([]*server, error) {
 		name, base = strings.TrimSpace(name), strings.TrimRight(strings.TrimSpace(base), "/")
 		u, err := url.Parse(base)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return nil, fmt.Errorf("bad agent URL %q: want http://<host>:9177 or name=http://<host>:9177", base)
+			return nil, fmt.Errorf("bad agent URL %q: want https://<host>:9177 or name=https://<host>:9177", base)
 		}
 		if name == "" {
 			name = u.Hostname()
@@ -655,6 +659,8 @@ func (p *poller) fetch(sv *server) (agentResp, error) {
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
 		return r, errors.New("agent rejected the token (401)")
+	case resp.StatusCode == http.StatusBadRequest && strings.HasPrefix(sv.base, "http://"):
+		return r, errors.New("agent wants https:// in OVPN_AGENT")
 	case resp.StatusCode != http.StatusOK:
 		return r, errors.New("agent returned " + resp.Status)
 	case err != nil:
@@ -820,9 +826,9 @@ func selfCheck(listen string, agents []*server, tokenFile, dataDir, geoPath stri
 	if len(agents) == 0 {
 		c.Run("OVPN_AGENT", func() (string, error) { return "", errors.New("not set") })
 	}
-	base := app.LocalURL(listen)
+	base := app.LocalURL("http", listen)
 	c.Run("dash "+base+"/api/status", func() (string, error) {
-		code, body, err := app.Get(base+"/api/status", "")
+		code, body, err := app.Get(app.Client(""), base+"/api/status", "")
 		if err != nil || code != 200 {
 			return "", fmt.Errorf("status %d %v (is the dash container running?)", code, err)
 		}
@@ -848,15 +854,16 @@ func selfCheck(listen string, agents []*server, tokenFile, dataDir, geoPath stri
 
 // checkAgent: reachable, accepts the token, all instances up.
 func checkAgent(c *app.Checker, a *server, token string) {
+	client := app.Client(token)
 	c.Run("agent "+a.name+" "+a.base+"/healthz", func() (string, error) {
-		code, _, err := app.Get(a.base+"/healthz", "")
+		code, _, err := app.Get(client, a.base+"/healthz", "")
 		if err != nil || code != 200 {
 			return "", fmt.Errorf("status %d %v (firewall? agent running?)", code, err)
 		}
 		return "reachable", nil
 	})
 	c.Run("agent "+a.name+" /api/v1/sessions with token", func() (string, error) {
-		code, body, err := app.Get(a.base+"/api/v1/sessions", token)
+		code, body, err := app.Get(client, a.base+"/api/v1/sessions", token)
 		if err != nil {
 			return "", err
 		}

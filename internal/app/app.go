@@ -11,7 +11,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"time"
 )
 
 // Env returns $key, or def when it is unset or empty.
@@ -35,19 +34,19 @@ func ReadToken(path string) (string, error) {
 }
 
 // LocalURL turns a listen address into a base URL reachable from the same host.
-func LocalURL(listen string) string {
+func LocalURL(scheme, listen string) string {
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		return "http://" + listen
+		return scheme + "://" + listen
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	return "http://" + net.JoinHostPort(host, port)
+	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
-// Get fetches url, with a bearer token when token is not empty.
-func Get(url, token string) (int, []byte, error) {
+// Get fetches url with c, sending a bearer token when token is not empty.
+func Get(c *http.Client, url, token string) (int, []byte, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return 0, nil, err
@@ -55,7 +54,7 @@ func Get(url, token string) (int, []byte, error) {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -64,9 +63,9 @@ func Get(url, token string) (int, []byte, error) {
 	return resp.StatusCode, b, err
 }
 
-// Healthcheck exits 0 when GET <listen>/healthz answers 200 (Docker HEALTHCHECK, scratch image).
-func Healthcheck(listen string) {
-	code, _, err := Get(LocalURL(listen)+"/healthz", "")
+// Healthcheck exits 0 when GET <base>/healthz answers 200 (Docker HEALTHCHECK, scratch image).
+func Healthcheck(c *http.Client, base string) {
+	code, _, err := Get(c, base+"/healthz", "")
 	if err != nil || code != http.StatusOK {
 		fmt.Fprintln(os.Stderr, "unhealthy:", code, err)
 		os.Exit(1)

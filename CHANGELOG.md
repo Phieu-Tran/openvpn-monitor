@@ -5,6 +5,26 @@ Up to 0.1.14 a version applied to both images. From 0.1.15 each image, `ovpn-age
 `dash-vX.Y.Z`, `agent-vX.Y.Z`). Upgrade: load the new image, change the version on the
 `image:` line of that host's `docker-compose.yml`, `docker compose up -d` (see README, Upgrade).
 
+## agent 0.1.17 and dash 0.1.18 - 2026-12-25
+
+There is no agent 0.1.16.
+
+### Security
+
+- The dash talks to the agents over TLS 1.3. Before, the token, user names and IPs crossed the
+  network readable by anyone on the way. No certificates to manage: the agent's key is derived
+  from `data/agent.token` and the dash accepts only that key.
+
+### Upgrade
+
+- The agent no longer answers plain HTTP. Upgrade the agents, then the dash with `https://`
+  instead of `http://` in `OVPN_AGENT` (dash 0.1.17 and older cannot talk to agent 0.1.17; dash
+  0.1.18 still talks to older agents over `http://`). The names in `OVPN_AGENT` stay the same.
+- The token can stay. A new one in `data/agent.token` on the dash and all agents is safer: the old
+  one was sent unencrypted, and whoever read it can still use it.
+- Something else that reads an agent directly (Prometheus, curl) needs `https://` and no
+  certificate check (`insecure_skip_verify`, `-k`); better let it read the dash's `/metrics`.
+
 ## dash 0.1.17 - 2026-12-25
 
 Dash only: the agent stays 0.1.15 (no new agent image).
